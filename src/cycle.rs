@@ -482,7 +482,18 @@ fn full(
             Phase::Kernels => Report::from_result(providers::run(ctx, Step::Kernels, None)),
             Phase::Workloads => {
                 if !ctx.module_enabled("docker") {
-                    Report::new(Outcome::Skipped, "No active workload provider")
+                    if ctx.config.compose.enabled
+                        && ctx.config.modules.get("docker") != Some(&false)
+                        && ctx.module_enabled("linux")
+                        && has_enrollments(ctx)?
+                    {
+                        Report::new(
+                            Outcome::Failed,
+                            "Docker unavailable. Cannot check enrolled services",
+                        )
+                    } else {
+                        Report::new(Outcome::Skipped, "No active workload provider")
+                    }
                 } else if let Err(error) = workload_ready(ctx, &cycle) {
                     Report::new(error.outcome, error.message)
                 } else {

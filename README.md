@@ -10,7 +10,7 @@ On a supported 64-bit Debian-family host with Bash and administrative access:
 
 ```bash
 sudo apt-get install -y ca-certificates curl openssl jq netcat-openbsd
-curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.3.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.4.0/install.sh | bash
 foreman --version
 foreman status
 sudo foreman run --dry-run --no-reboot
@@ -22,7 +22,7 @@ For an existing Debian package, see [switch to standalone](https://banksio.githu
 
 ## Inspect maintenance
 
-Use `foreman status --verbose` to review saved phase results and provider availability. For Compose, start with `foreman docker stacks`, then use the **STACK ID** in `foreman docker stack show ID`. Use `--no-truncate` to see complete paths and `--json` on supported commands for scripts.
+Use `foreman status --verbose` to review saved phase results and provider availability. For Compose, start with `foreman docker stacks`, then use the **STACK ID** in `foreman docker stack show ID`. Preview managed adoption with `sudo foreman docker stack migrate ID --dry-run`. New in-place enrollments check images and service health by default. See the [migration guide](website/docs/migration.md) for permissions, cutover and recovery. Use `--no-truncate` to see complete paths and `--json` on supported commands for scripts.
 
 ## Documentation
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Add guided Docker Compose migration with reviewed hardening, protected inputs, live verification and rollback.
+- Default new in-place enrollments to image checks. Existing enrollments keep automatic updates. Managed projects default to automatic updates.
+- Report replica health during workload maintenance, surface monitoring events and show mode and health alongside the stack ID.
+
 ## 0.3.0
 
 - Adapt human-readable tables and maintenance reports to terminal width, with semantic colours and a `--no-truncate` option. Scripts should consume the unchanged versioned JSON interface.

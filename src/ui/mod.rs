@@ -7,6 +7,7 @@ pub mod progress;
 mod style;
 pub mod terminal;
 mod views;
+pub(crate) mod walk;
 
 use crate::{Context, Outcome, Report};
 use Tone::*;

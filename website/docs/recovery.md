@@ -68,7 +68,7 @@ Resolve pending maintenance or Docker rollback work before switching.
 
 ```bash
 sudo apt-get install -y ca-certificates curl openssl jq netcat-openbsd
-curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.3.0/install.sh | bash -s -- --migrate-deb
+curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.4.0/install.sh | bash -s -- --migrate-deb
 hash -r
 foreman self update --check
 ```
@@ -80,3 +80,7 @@ Migration verifies the standalone release, backs up configuration and observatio
 Run `sudo foreman self update` again to reconcile an interrupted activation. Foreman verifies the installed candidate before committing the receipt, or restores the previous executable. The updater validates configuration and observations in read-only mode. Its previous binary and state archive are protected under `/usr/local/lib/foreman`.
 
 If publisher trust needs to be reset after loss or compromise of the root signing key, use the separately authenticated project repository and verify the new public key fingerprint with the maintainer before reinstalling. A standalone binary rejects release metadata outside its pinned root of trust.
+
+## Managed Compose recovery
+
+For an interrupted migration, review [deployment restoration](./migration.md#recover-a-deployment) before starting another cycle. Image-update recovery uses the separate retry procedure.

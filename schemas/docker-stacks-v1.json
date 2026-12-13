@@ -26,6 +26,65 @@
     "stacks"
   ],
   "$defs": {
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "risk": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "risk",
+        "message"
+      ]
+    },
+    "Health": {
+      "type": "object",
+      "properties": {
+        "checked_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "expected": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ready": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "expected",
+        "ready",
+        "issues"
+      ]
+    },
     "ImageChange": {
       "type": "object",
       "properties": {
@@ -88,6 +147,16 @@
             "$ref": "#/$defs/ImageChange"
           }
         },
+        "health": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Health"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -116,6 +185,12 @@
     "StackStatus": {
       "type": "object",
       "properties": {
+        "audit": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        },
         "eligibility": {
           "type": "string"
         },
@@ -140,8 +215,25 @@
             "type": "string"
           }
         },
+        "health": {
+          "$ref": "#/$defs/Health"
+        },
         "id": {
           "type": "string"
+        },
+        "ignored_services": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "last_checked": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
         },
         "last_result": {
           "anyOf": [
@@ -154,6 +246,18 @@
           ]
         },
         "migration_candidate": {
+          "type": "boolean"
+        },
+        "migration_pending": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "monitoring": {
+          "type": "boolean"
+        },
+        "notifications": {
           "type": "boolean"
         },
         "project": {
@@ -174,6 +278,9 @@
             "type": "string"
           }
         },
+        "update_policy": {
+          "type": "string"
+        },
         "warnings": {
           "type": "array",
           "items": {
@@ -192,6 +299,14 @@
         "project",
         "files",
         "services",
+        "mode",
+        "update_policy",
+        "monitoring",
+        "notifications",
+        "ignored_services",
+        "migration_pending",
+        "health",
+        "audit",
         "enrolled",
         "enabled",
         "migration_candidate",
