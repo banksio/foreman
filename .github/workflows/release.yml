@@ -94,3 +94,69 @@ jobs:
             dist/*.deb
             dist/foreman-linux-*
           if-no-files-found: error
+
+  publish:
+    needs: package
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check whether the release is already published
+        id: release
+        run: |
+          if [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == false ]]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.release.outputs.published != 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Generate release notes from Conventional Commits
+        if: steps.release.outputs.published != 'true'
+        run: python3 .github/scripts/release-notes.py "$RELEASE_TAG" > "$RUNNER_TEMP/foreman-release-notes.md"
+      - name: Check out the tagged signing material
+        if: steps.release.outputs.published != 'true'
+        run: git switch --detach "refs/tags/$RELEASE_TAG"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.release.outputs.published != 'true'
+        with:
+          pattern: foreman-*
+          path: ${{ runner.temp }}/foreman-release
+          merge-multiple: true
+      - name: Sign release and generate checksums
+        if: steps.release.outputs.published != 'true'
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if [[ -z "$RELEASE_SIGNING_KEY" ]]; then
+            echo "::error::Configure the RELEASE_SIGNING_KEY secret with an authorized delegated Ed25519 private key."
+            exit 1
+          fi
+          key="$(mktemp "$RUNNER_TEMP/foreman-signing-key.XXXXXX")"
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          unset RELEASE_SIGNING_KEY
+          dist="$RUNNER_TEMP/foreman-release"
+          version="${RELEASE_TAG#v}"
+          python3 signing/sign-release.py "$version" "$dist" "$key"
+          cd "$dist"
+          sha256sum "foreman_${version}_amd64.deb" "foreman_${version}_arm64.deb" \
+            foreman-linux-{amd64,arm64} keyring.{json,sig} manifest.{json,sig} > SHA256SUMS
+      - name: Publish the signed release
+        if: steps.release.outputs.published != 'true'
+        run: |
+          cd "$RUNNER_TEMP/foreman-release"
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "Foreman ${RELEASE_TAG#v}" --notes-file "$RUNNER_TEMP/foreman-release-notes.md"
+          fi
+          [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            "foreman_${RELEASE_TAG#v}_amd64.deb" "foreman_${RELEASE_TAG#v}_arm64.deb" \
+            foreman-linux-{amd64,arm64} keyring.{json,sig} manifest.{json,sig} SHA256SUMS
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false \
+            --notes-file "$RUNNER_TEMP/foreman-release-notes.md"
