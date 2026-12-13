@@ -1,4 +1,5 @@
 mod apt;
+pub(crate) use apt::automation::Apt;
 mod kernel;
 
 use crate::{AppResult, Context, Error, Outcome, Report, process};
@@ -299,21 +300,8 @@ pub fn preflight(ctx: &Context<'_>) -> AppResult<Report> {
                 )));
             }
         }
-        if ctx.host.systemd
-            && [
-                "apt-daily.service",
-                "apt-daily-upgrade.service",
-                "unattended-upgrades.service",
-            ]
-            .iter()
-            .any(|unit| {
-                command_text("systemctl", &["is-active", unit])
-                    .is_some_and(|state| state == "active")
-            })
-        {
-            warnings.push("An unattended APT service is active. Package operations may need to wait for its lock.".into());
-        }
     }
+    warnings.extend(crate::updates::warnings(ctx));
     pi_power(ctx, &mut warnings)?;
     clock_safety(ctx, Duration::ZERO)?;
     network_safety(ctx, Duration::ZERO)?;

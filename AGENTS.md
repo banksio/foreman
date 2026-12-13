@@ -24,3 +24,4 @@
 - Check narrow terminals, long values, disabled colour and redirected output. Update operator documentation and affected snapshots with the change.
 - Keep guided Docker changes separate from scheduled work. Test plan invalidation, failed recreation and rollback on a disposable Docker daemon. Follow the mode and health definitions in DESIGN.md.
 - Document new or changed conventions and their rationale in DESIGN.md in the same change.
+- Keep automatic updates provider-neutral. Add platform handling behind `updates::Provider`, bind enrollment to an explicit category and provider, and test conflicts, handoff and restoration. Run `FOREMAN_DISPOSABLE_VM=yes sh tests/updates.sh` only on a fresh disposable systemd host with unattended upgrades enabled.

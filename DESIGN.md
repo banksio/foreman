@@ -103,3 +103,9 @@ Use the existing hard-hat mark, system typeface and yellow accent on charcoal or
 ## Review checks
 
 Run the repository checks in [AGENTS.md](AGENTS.md). Cover 40, 60, 80, 100, 120 and 160 columns, plain and forced colour, narrow SSH sessions, redirected output, JSON, verbose and complete paths. Include empty results, failures, long IDs, Unicode paths, terminal controls and invalid input. Check the visual snapshots in the UI tests. Exercise the site on desktop and mobile in both themes, including keyboard navigation. Use sanitised fixtures and disposable machines for privileged integration tests.
+
+## Automatic updates
+
+Use `updates` for navigation and `--category` for scope. Show the literal category ID, provider, scheduling owner and state together. Keep platform-specific engine names and rules in inspection details. Never imply that a running background service has installed updates. Separate next start, last attempt and last successful check.
+
+A handoff starts with the effective system rules. Offer keeping the existing owner, Standard with those selection rules, and separately confirmed Full with a concrete description of additional changes. Show host-time starts, random delay, overlapping jobs, whether a reboot is possible and the exact confirmation token. A preview or saved plan must leave scheduling unchanged. Include the restoration command in the managed view. Always label drift and overdue states in text.

@@ -19,6 +19,8 @@ Run `foreman --help` for the global options and a command with `--help` for its 
 | `foreman run disk` | Report filesystem and directory usage. |
 | `foreman cycle abort` | Close an inactive pending cycle. |
 | `foreman status [--json]` | Inspect host, provider, disk, reboot, and recent run information. |
+| `foreman updates status [--json]` | Inspect [automatic updates](./updates.md). Use `sudo foreman updates migrate` or `sudo foreman updates restore` to review ownership. |
+| `sudo foreman run updates [--category packages] [--dry-run]` | Run the enrolled update policy. |
 | `foreman schedule [list]` | Show named jobs. Use `show`, `add`, `edit`, `enable`, `disable` or `remove` for one job. |
 | `foreman docker stacks` | Discover running Compose projects and list enrollments. |
 | `sudo foreman docker stack migrate ID` | [Walk through migration](./migration.md). Use `--dry-run` to preview, `--save-plan PATH` to record decisions or `--apply PATH` to execute them. |
@@ -60,6 +62,7 @@ Foreman's systemd units mark `3`, `4`, and `5` as controlled outcomes. Check For
 
 ```bash
 foreman status --json
+foreman updates status --json
 foreman schedule list --json
 foreman docker stacks --json
 foreman modules list --json

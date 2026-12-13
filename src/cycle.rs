@@ -284,7 +284,12 @@ pub fn run(
     if !ctx.dry_run
         && matches!(
             step,
-            Step::Upgrade | Step::Kernels | Step::Compose | Step::Workloads | Step::Reboot
+            Step::Upgrade
+                | Step::Updates
+                | Step::Kernels
+                | Step::Compose
+                | Step::Workloads
+                | Step::Reboot
         )
     {
         systemd::require_legacy_resolution(ctx)?;
@@ -308,6 +313,7 @@ pub fn run(
                 upgraded(ctx)?
             }
         }
+        Step::Updates => Report::from_result(crate::updates::run(ctx, stack)),
         Step::Reboot => reboot(
             ctx,
             options,

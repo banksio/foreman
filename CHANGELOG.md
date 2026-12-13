@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- Add unified host update status and opt-in scheduling with Standard and Full policies.
+- Guide migration from native automatic updates, verify the handover and provide restoration.
+
 ## 0.4.0
 
 - Add guided Docker Compose migration with reviewed hardening, protected inputs, live verification and rollback.

@@ -292,6 +292,7 @@ fn cycle_and_storage_states_are_distinct() {
                 "finished":(phase=="finished").then_some(now),"phase":phase,"in_flight":active,"mode":"auto",
                 "outcome":(phase=="finished").then_some("completed"),"reports":{}})).unwrap();
             let s = Status {
+                updates: Default::default(),
                 schema_version: 1,
                 generated_at: chrono::Utc::now(),
                 foreman_version: "1",
@@ -332,6 +333,7 @@ fn cycle_and_storage_states_are_distinct() {
 fn schedule_states_and_times_are_explicit() {
     use crate::schedule::{Entry, Job, JobReboot};
     let job = Job {
+        random_delay_sec: 0,
         schema_version: 1,
         generation: "one".into(),
         calendar: "daily".into(),

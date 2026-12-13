@@ -76,6 +76,9 @@
       "type": "integer",
       "format": "uint32",
       "minimum": 0
+    },
+    "updates": {
+      "$ref": "#/$defs/Status"
     }
   },
   "required": [
@@ -90,6 +93,7 @@
     "last_steps",
     "providers",
     "schedules",
+    "updates",
     "notifications",
     "legacy_units"
   ],
@@ -128,6 +132,87 @@
         "name",
         "generation",
         "started"
+      ]
+    },
+    "Category": {
+      "type": "object",
+      "properties": {
+        "acknowledged": {
+          "type": "boolean"
+        },
+        "calendar": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "category": {
+          "type": "string"
+        },
+        "drift": {
+          "type": "boolean"
+        },
+        "last_attempt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Attempt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_success": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "manager": {
+          "type": "string"
+        },
+        "native": {
+          "$ref": "#/$defs/Native"
+        },
+        "next_run": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overdue": {
+          "type": "boolean"
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Policy"
+          }
+        },
+        "policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Policy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "category",
+        "provider",
+        "policies",
+        "native",
+        "manager",
+        "overdue",
+        "drift",
+        "acknowledged"
       ]
     },
     "Cycle": {
@@ -249,6 +334,12 @@
             "string",
             "null"
           ]
+        },
+        "random_delay_sec": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
         },
         "reboot": {
           "$ref": "#/$defs/JobReboot"
@@ -530,7 +621,11 @@
         "update_available",
         "migration_completed",
         "migration_failed",
-        "migration_rolled_back"
+        "migration_rolled_back",
+        "updates_drift",
+        "updates_overdue",
+        "updates_failed",
+        "updates_recovered"
       ]
     },
     "ModuleStatus": {
@@ -586,6 +681,54 @@
         "reason"
       ]
     },
+    "Native": {
+      "type": "object",
+      "properties": {
+        "blocker": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "engine": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "interval": {
+          "type": "string"
+        },
+        "owned": {
+          "type": "boolean"
+        },
+        "reboot": {
+          "type": "boolean"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "running": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "engine",
+        "enabled",
+        "installed",
+        "running",
+        "interval",
+        "rules",
+        "reboot",
+        "owned"
+      ]
+    },
     "Outcome": {
       "type": "string",
       "enum": [
@@ -610,6 +753,13 @@
         "workloads",
         "disk",
         "finished"
+      ]
+    },
+    "Policy": {
+      "type": "string",
+      "enum": [
+        "standard",
+        "full"
       ]
     },
     "RebootMode": {
@@ -899,6 +1049,19 @@
         },
         "stale_queued": {
           "type": "boolean"
+        },
+        "update_alerts": {
+          "type": "array",
+          "default": [
+            false,
+            false,
+            false
+          ],
+          "items": {
+            "type": "boolean"
+          },
+          "maxItems": 3,
+          "minItems": 3
         }
       },
       "required": [
@@ -907,17 +1070,53 @@
         "events"
       ]
     },
+    "Status": {
+      "type": "object",
+      "properties": {
+        "categories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Category"
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "schema_version",
+        "categories",
+        "issues"
+      ]
+    },
     "Step": {
-      "type": "string",
-      "enum": [
-        "cycle",
-        "preflight",
-        "upgrade",
-        "reboot",
-        "kernels",
-        "workloads",
-        "compose",
-        "disk"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "cycle",
+            "preflight",
+            "upgrade",
+            "reboot",
+            "kernels",
+            "workloads",
+            "compose",
+            "disk"
+          ]
+        },
+        {
+          "description": "Run enrolled host update categories without rebooting.",
+          "type": "string",
+          "const": "updates"
+        }
       ]
     }
   }

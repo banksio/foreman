@@ -8,7 +8,7 @@
     exit 1
   }
 
-  tag=v0.4.0
+  tag=v0.5.0
   migration=()
   while [[ $# != 0 ]]; do
     case "$1" in
@@ -27,7 +27,7 @@
     esac
     shift
   done
-  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'Expected a stable tag such as v0.4.0.'
+  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'Expected a stable tag such as v0.5.0.'
 
   [[ $(uname -s) == Linux ]] || die 'This installer requires Linux.'
   for cmd in curl dpkg sha256sum mktemp jq openssl; do
@@ -104,7 +104,7 @@ FOREMAN_ROOT_KEY
   chmod 0700 "$temp/$asset"
   "${elevate[@]}" "$temp/$asset" __install-standalone "$temp" "${migration[@]}"
   /usr/local/bin/foreman --version
-  printf '\nCheck the host and preview maintenance\n  foreman status\n  sudo foreman run --dry-run --no-reboot\n'
+  printf '\nCheck the host and preview maintenance\n  foreman status\n  foreman updates status\n  sudo foreman run --dry-run --no-reboot\n'
   if [[ ${#migration[@]} != 0 ]]; then
     printf 'Check saved jobs with foreman schedule list and reactivate them with sudo foreman schedule enable NAME.\n'
   fi

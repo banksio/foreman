@@ -28,3 +28,5 @@ foreman status
 ```
 
 Notification delivery outcomes appear separately from maintenance results. To stop the daily check, disable `foreman-notify.timer`. Remove the relevant settings to stop delivering events or heartbeats.
+
+For [managed updates](./updates.md), Foreman tracks drift, overdue checks on preset calendars and unsuccessful scheduled attempts. It queues alerts on transitions and a recovery event when all three clear. These checks run during Foreman monitoring and scheduled maintenance.
