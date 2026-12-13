@@ -182,6 +182,13 @@ impl View {
             {
                 self.exact(&format!("foreman docker stack show {id}"));
             }
+            if let Some(status) = row["health"]["status"].as_str() {
+                self.field(
+                    "Health",
+                    format!("{} · {} ready", words(status), row["health"]["ready"]),
+                    docker::result_tone(status),
+                )
+            }
             self.images(row);
         }
         for action in array(d, "cleanup") {

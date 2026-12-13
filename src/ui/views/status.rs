@@ -387,6 +387,13 @@ impl View {
                 Kind::Rollback => "Rollback",
                 Kind::StaleReboot => "Stale reboot",
                 Kind::Heartbeat => "Heartbeat",
+                Kind::StackDegraded => "Stack degraded",
+                Kind::StackRecovered => "Stack recovered",
+                Kind::StackDrift => "Stack drift",
+                Kind::UpdateAvailable => "Update available",
+                Kind::MigrationCompleted => "Migration completed",
+                Kind::MigrationFailed => "Migration failed",
+                Kind::MigrationRolledBack => "Migration rolled back",
             };
             let (state, tone) = if event.delivered {
                 ("Delivered", Good)
@@ -396,6 +403,9 @@ impl View {
                 ("Queued", Info)
             };
             self.heading("Notifications");
+            if let Some(id) = &event.stack_id {
+                self.field("Stack ID", id, Bold)
+            }
             self.field(
                 "Latest event",
                 format!(

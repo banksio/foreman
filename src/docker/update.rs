@@ -24,6 +24,8 @@ pub(crate) struct StackResult {
     pub reason: String,
     pub changes: Vec<ImageChange>,
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<super::Health>,
     pub at: DateTime<Utc>,
 }
 
@@ -35,6 +37,7 @@ impl StackResult {
             reason: reason.into(),
             changes: vec![],
             warnings: vec![],
+            health: None,
             at: Utc::now(),
         }
     }
@@ -71,6 +74,10 @@ pub(crate) struct Hold {
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct State {
     schema_version: u32,
+    #[serde(default)]
+    pub checked_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_health: Option<super::Health>,
     pub last_result: Option<StackResult>,
     pub recovery: Option<Recovery>,
     pub holds: Vec<Hold>,
@@ -82,6 +89,8 @@ impl Default for State {
         Self {
             schema_version: SCHEMA_VERSION,
             last_result: None,
+            checked_at: None,
+            last_health: None,
             recovery: None,
             holds: vec![],
             failed_candidate: BTreeMap::new(),
@@ -583,9 +592,12 @@ fn attempt(
     let id = &enrollment.project;
     let model = input::render(engine, enrollment)?;
     let hashes = input::hashes(engine, enrollment);
-    let mut warnings = drift(enrollment, containers, &hashes)?
-        .into_iter()
-        .collect::<Vec<_>>();
+    let mut warnings = match drift(enrollment, containers, &hashes) {
+        Ok(warning) => warning,
+        Err(error) => return Ok(StackResult::new(id, "config_drift", error.message)),
+    }
+    .into_iter()
+    .collect::<Vec<_>>();
     let mut changes = plan(engine, &model, containers, &ctx.config.compose)?;
     let candidate = fingerprint(&changes);
     let (outcome, reason) = if changes.is_empty() {
@@ -766,7 +778,33 @@ pub(super) fn maintain(
             continue;
         }
         let mut state = load(ctx, &id)?;
-        let containers = project_engine.containers(Some(&id), true, 25);
+        let mut containers = project_engine.containers(Some(&id), true, 25);
+        let deadline = Instant::now() + Duration::from_secs(ctx.config.compose.health_timeout);
+        while !ctx.dry_run
+            && enrollment.enabled
+            && enrollment.policy.watch
+            && !process::interrupted()
+            && Instant::now() < deadline
+            && containers.as_ref().is_ok_and(|live| {
+                live.iter().any(|c| {
+                    c.starting()
+                        && c.service()
+                            .is_some_and(|s| !enrollment.policy.ignore.contains(s))
+                }) && eligibility(
+                    ctx,
+                    &id,
+                    Some(&enrollment),
+                    live,
+                    state.recovery.is_some(),
+                    None,
+                )
+                .code
+                    == "eligible"
+            })
+        {
+            thread::sleep(Duration::from_secs(1));
+            containers = project_engine.containers(Some(&id), true, 25);
+        }
         let (containers, discovery_error) = match containers {
             Ok(containers) => (containers, None),
             Err(error) => (vec![], Some(error.message)),
@@ -779,12 +817,58 @@ pub(super) fn maintain(
             state.recovery.is_some(),
             discovery_error.as_deref(),
         );
-        let mut result = if let Some(reason) = policy.reason {
+        let mut watch = enrollment.policy.clone();
+        super::health::restore(&mut watch, state.last_health.as_ref());
+        let monitoring = watch.watch && !matches!(policy.code, "paused" | "excluded" | "disabled");
+        let health = super::health::observe(&watch, &containers, discovery_error.is_some());
+        let mut result = if monitoring
+            && health.unhealthy()
+            && !matches!(policy.code, "recovery_pending" | "config_drift")
+        {
+            StackResult::new(
+                &id,
+                "degraded",
+                format!("{} · {}", health.summary(), health.issues.join(", ")),
+            )
+        } else if let Some(reason) = policy.reason {
             blocked |= target.is_some();
             StackResult::new(&id, policy.code, reason)
         } else {
             let budget = if ctx.dry_run { 300 } else { 3600 };
             match Engine::new(enrollment.registry(ctx)).and_then(|engine| {
+                if !watch.auto_update {
+                    // Check images from live metadata only. Never execute project files in this mode.
+                    let services = containers
+                        .iter()
+                        .filter_map(|c| {
+                            Some((
+                                c.service()?.to_owned(),
+                                input::Service {
+                                    image: Some(c.reference().into()),
+                                    build: None,
+                                    labels: BTreeMap::new(),
+                                },
+                            ))
+                        })
+                        .collect();
+                    let model = input::Compose {
+                        name: id.clone(),
+                        services,
+                    };
+                    let changes = plan(
+                        &engine.with_budget(budget),
+                        &model,
+                        &containers,
+                        &ctx.config.compose,
+                    )?;
+                    let mut r = if changes.is_empty() {
+                        StackResult::new(&id, "current", "No image changes detected")
+                    } else {
+                        StackResult::new(&id, "available", "New images available · check only")
+                    };
+                    r.changes = changes;
+                    return Ok(r);
+                }
                 attempt(
                     ctx,
                     &engine.with_budget(budget),
@@ -794,10 +878,11 @@ pub(super) fn maintain(
                 )
             }) {
                 Ok(result) => {
-                    attempted |= matches!(
-                        result.outcome.as_str(),
-                        "current" | "updated" | "rolled_back" | "would_change"
-                    );
+                    attempted |= watch.auto_update
+                        && matches!(
+                            result.outcome.as_str(),
+                            "current" | "updated" | "rolled_back" | "would_change"
+                        );
                     result
                 }
                 Err(error) => {
@@ -811,8 +896,13 @@ pub(super) fn maintain(
                 }
             }
         };
-        if matches!(result.outcome.as_str(), "failed" | "rollback_failed")
-            || policy.code == "docker_unavailable"
+        if monitoring {
+            result.health = Some(health.clone())
+        }
+        if matches!(
+            result.outcome.as_str(),
+            "failed" | "rollback_failed" | "degraded" | "config_drift" | "recovery_pending"
+        ) || matches!(policy.code, "docker_unavailable" | "identity_mismatch")
         {
             failed = true;
         }
@@ -825,6 +915,8 @@ pub(super) fn maintain(
                 | "blocked"
                 | "recovery_pending"
                 | "unknown"
+                | "degraded"
+                | "config_drift"
                 | "untrusted_inputs"
                 | "identity_mismatch"
         ) {
@@ -838,6 +930,43 @@ pub(super) fn maintain(
                 .map(|warning| format!("{id}: {warning}")),
         );
         if !ctx.dry_run {
+            use crate::notify::{self, Kind};
+            let mut events = vec![];
+            if monitoring && health.status != "unknown" {
+                let was_bad = state
+                    .last_health
+                    .as_ref()
+                    .is_some_and(super::Health::unhealthy);
+                if health.unhealthy() != was_bad {
+                    events.push(if was_bad {
+                        Kind::StackRecovered
+                    } else {
+                        Kind::StackDegraded
+                    })
+                }
+                state.checked_at = health.checked_at;
+                state.last_health = Some(health);
+            }
+            if state
+                .last_result
+                .as_ref()
+                .is_none_or(|r| r.outcome != result.outcome)
+            {
+                match result.outcome.as_str() {
+                    "available" => events.push(Kind::UpdateAvailable),
+                    "config_drift" | "identity_mismatch" | "untrusted_inputs" => {
+                        events.push(Kind::StackDrift)
+                    }
+                    _ => (),
+                }
+            }
+            if watch.notify {
+                for kind in events {
+                    if let Err(e) = notify::stack(ctx, &id, kind) {
+                        warnings.push(e.message)
+                    }
+                }
+            }
             state.last_result = Some(result.clone());
             save(ctx, &id, &state)?;
         }

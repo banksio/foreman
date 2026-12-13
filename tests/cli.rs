@@ -60,3 +60,32 @@ fn help_respects_streams_and_width() {
         assert!(!disabled.stdout.contains(&27));
     }
 }
+
+#[test]
+fn migration_and_filter_flags_are_unambiguous() {
+    for args in [
+        "docker stacks --managed --in-place",
+        "docker stack migrate app --dry-run --apply /root/p",
+        "docker stack migrate app --save-plan /root/p --dry-run",
+        "docker stack migrate app --harden app=drop-all --apply /root/p",
+        "docker stack policy app --auto-update --check-only",
+        "docker stack enroll compose.yaml --auto-update --check-only",
+    ] {
+        let out = cli().args(args.split_whitespace()).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args}");
+    }
+    let help = cli()
+        .args(["docker", "stack", "migrate", "--help"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(help.stdout).unwrap();
+    for flag in [
+        "--apply",
+        "--dry-run",
+        "--in-place",
+        "--save-plan",
+        "--harden",
+    ] {
+        assert!(text.contains(flag));
+    }
+}

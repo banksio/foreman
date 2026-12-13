@@ -8,6 +8,7 @@ export default {
       items: ['maintenance', 'schedules', 'notifications'],
     },
     'docker',
+    'migration',
     'recovery',
     {
       type: 'category',

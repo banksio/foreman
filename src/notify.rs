@@ -14,11 +14,20 @@ pub(crate) enum Kind {
     Rollback,
     StaleReboot,
     Heartbeat,
+    StackDegraded,
+    StackRecovered,
+    StackDrift,
+    UpdateAvailable,
+    MigrationCompleted,
+    MigrationFailed,
+    MigrationRolledBack,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct Event {
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_id: Option<String>,
     outcome: Option<Outcome>,
     schedule: Option<String>,
     pub at: DateTime<Utc>,
@@ -31,6 +40,7 @@ impl Event {
     fn new(kind: Kind, outcome: Option<Outcome>, schedule: Option<String>) -> Self {
         Self {
             kind,
+            stack_id: None,
             outcome,
             schedule,
             at: Utc::now(),
@@ -251,7 +261,7 @@ fn send(event: &Event, credential: &Path) -> AppResult<()> {
     ];
     let data = serde_json::to_string(&serde_json::json!({
         "schema_version": 1,
-        "kind": event.kind,
+        "kind": event.kind, "stack_id":event.stack_id,
         "outcome": event.outcome,
         "schedule": event.schedule,
         "at": event.at,
@@ -270,4 +280,15 @@ fn send(event: &Event, credential: &Path) -> AppResult<()> {
         return Err(Error::failed("Notification delivery failed"));
     }
     Ok(())
+}
+
+pub(crate) fn stack(ctx: &Context, id: &str, kind: Kind) -> AppResult<()> {
+    if !ctx.module_enabled("webhook") {
+        return Ok(());
+    }
+    update(ctx, |state| {
+        let mut event = Event::new(kind, None, None);
+        event.stack_id = Some(id.into());
+        state.events.push(event)
+    })
 }

@@ -313,6 +313,12 @@
             "string",
             "null"
           ]
+        },
+        "stack_id": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -320,6 +326,25 @@
         "at",
         "attempts",
         "delivered"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "risk": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "risk",
+        "message"
       ]
     },
     "Handoff": {
@@ -351,6 +376,46 @@
       "required": [
         "at",
         "boot_id"
+      ]
+    },
+    "Health": {
+      "type": "object",
+      "properties": {
+        "checked_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "expected": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ready": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "expected",
+        "ready",
+        "issues"
       ]
     },
     "Host": {
@@ -458,7 +523,14 @@
         "cycle",
         "rollback",
         "stale_reboot",
-        "heartbeat"
+        "heartbeat",
+        "stack_degraded",
+        "stack_recovered",
+        "stack_drift",
+        "update_available",
+        "migration_completed",
+        "migration_failed",
+        "migration_rolled_back"
       ]
     },
     "ModuleStatus": {
@@ -636,6 +708,16 @@
             "$ref": "#/$defs/ImageChange"
           }
         },
+        "health": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Health"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -664,6 +746,12 @@
     "StackStatus": {
       "type": "object",
       "properties": {
+        "audit": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        },
         "eligibility": {
           "type": "string"
         },
@@ -688,8 +776,25 @@
             "type": "string"
           }
         },
+        "health": {
+          "$ref": "#/$defs/Health"
+        },
         "id": {
           "type": "string"
+        },
+        "ignored_services": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "last_checked": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
         },
         "last_result": {
           "anyOf": [
@@ -702,6 +807,18 @@
           ]
         },
         "migration_candidate": {
+          "type": "boolean"
+        },
+        "migration_pending": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "monitoring": {
+          "type": "boolean"
+        },
+        "notifications": {
           "type": "boolean"
         },
         "project": {
@@ -722,6 +839,9 @@
             "type": "string"
           }
         },
+        "update_policy": {
+          "type": "string"
+        },
         "warnings": {
           "type": "array",
           "items": {
@@ -740,6 +860,14 @@
         "project",
         "files",
         "services",
+        "mode",
+        "update_policy",
+        "monitoring",
+        "notifications",
+        "ignored_services",
+        "migration_pending",
+        "health",
+        "audit",
         "enrolled",
         "enabled",
         "migration_candidate",

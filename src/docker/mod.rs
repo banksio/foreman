@@ -1,6 +1,13 @@
+mod audit;
 mod engine;
+mod health;
 mod input;
+mod migration;
 mod update;
+use chrono::{DateTime, Utc};
+pub(crate) use health::Health;
+use health::Policy;
+pub(crate) use migration::guard;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,10 +24,28 @@ use crate::{AppResult, Context, Error, Outcome, Report, store};
 
 const SCHEMA_VERSION: u32 = 1;
 
+impl DockerAction {
+    pub fn lock_immediately(&self) -> bool {
+        !matches!(
+            self,
+            Self::Show { .. }
+                | Self::Audit { .. }
+                | Self::Health { .. }
+                | Self::Migrate(_)
+                | Self::Rollback { .. }
+        )
+    }
+}
+fn default_root(path: &Path) -> bool {
+    path == Path::new("/srv/foreman")
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DockerConfig {
     pub enabled: bool,
+    #[serde(skip_serializing_if = "default_root")]
+    pub managed_root: PathBuf,
     pub exclude: Vec<String>,
     pub allow_databases: Vec<String>,
     pub allow_user_owned_projects: Vec<String>,
@@ -36,6 +61,7 @@ impl Default for DockerConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            managed_root: "/srv/foreman".into(),
             exclude: vec![],
             allow_databases: vec![],
             allow_user_owned_projects: vec![],
@@ -51,6 +77,14 @@ impl Default for DockerConfig {
 
 impl DockerConfig {
     pub fn validate(&self) -> AppResult<()> {
+        if !self.managed_root.is_absolute()
+            || self.managed_root == Path::new("/")
+            || input::absolute(Path::new("/"), &self.managed_root)? != self.managed_root
+        {
+            return Err(Error::invalid(
+                "compose.managed_root must be an absolute dedicated directory",
+            ));
+        }
         for project in &self.allow_user_owned_projects {
             checked_id(project)?;
         }
@@ -74,13 +108,62 @@ impl DockerConfig {
     }
 }
 
+#[derive(Debug, clap::Args)]
+pub struct PolicyArgs {
+    /// Compare images without pulling, recreating or pruning.
+    #[arg(long, conflicts_with = "auto_update")]
+    check_only: bool,
+    /// Authorise trusted Compose updates.
+    #[arg(long)]
+    auto_update: bool,
+    /// Enable or disable cycle monitoring.
+    #[arg(long)]
+    watch: Option<bool>,
+    /// Send stack notifications to the configured webhook.
+    #[arg(long)]
+    notify: Option<bool>,
+    /// Record the live service counts again.
+    #[arg(long)]
+    refresh_expected: bool,
+    /// Set an expected replica count.
+    #[arg(long, value_name = "SERVICE=COUNT")]
+    expect: Vec<String>,
+    /// Ignore a deliberately inactive service.
+    #[arg(long, value_name = "SERVICE")]
+    ignore: Vec<String>,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum DockerAction {
+    /// Review a project and migrate its deployment to protected storage.
+    Migrate(migration::Options),
+    /// Inspect local Compose risks without changing the project.
+    Audit { id: String },
+    /// Check live services and expected replicas without updating.
+    Health { id: String },
+    /// Configure monitoring, notifications and image updates.
+    Policy {
+        id: String,
+        #[command(flatten)]
+        options: PolicyArgs,
+    },
+    /// Review and restore the last pre-migration deployment.
+    Rollback {
+        id: String,
+        #[arg(long, help = "Confirm by repeating the stack ID")]
+        confirm: Option<String>,
+    },
     /// Enroll a local Compose project without changing its containers.
     #[command(
         after_help = "Example\n  sudo foreman docker stack enroll /srv/web/compose.yaml --project web"
     )]
     Enroll {
+        /// Compare images without deploying (default).
+        #[arg(long, conflicts_with = "auto_update")]
+        check_only: bool,
+        /// Authorise automatic updates after input trust checks.
+        #[arg(long)]
+        auto_update: bool,
         /// Primary Compose file of the running project.
         file: PathBuf,
         /// Add an override Compose file. Repeat in deployment order.
@@ -126,7 +209,7 @@ pub enum DockerAction {
     },
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Enrollment {
     schema_version: u32,
@@ -143,6 +226,8 @@ struct Enrollment {
     registry_config: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     observed_inputs: Vec<input::TrustedInput>,
+    #[serde(default)]
+    policy: Policy,
     #[serde(skip)]
     relax_input_ownership: bool,
 }
@@ -153,11 +238,13 @@ fn yes() -> bool {
 
 impl Enrollment {
     fn apply_input_policy(&mut self, ctx: &Context<'_>) {
-        self.relax_input_ownership = ctx
-            .config
-            .compose
-            .allow_user_owned_projects
-            .contains(&self.project);
+        self.relax_input_ownership = !self.policy.managed
+            && self.policy.auto_update
+            && ctx
+                .config
+                .compose
+                .allow_user_owned_projects
+                .contains(&self.project);
     }
 
     fn input_warning(&self) -> Option<String> {
@@ -222,6 +309,15 @@ pub struct StackStatus {
     pub(crate) workdir: Option<PathBuf>,
     pub(crate) files: Vec<PathBuf>,
     pub(crate) services: Vec<String>,
+    pub(crate) mode: &'static str,
+    pub(crate) update_policy: &'static str,
+    pub(crate) monitoring: bool,
+    pub(crate) notifications: bool,
+    pub(crate) ignored_services: BTreeSet<String>,
+    pub(crate) migration_pending: bool,
+    pub(crate) health: Health,
+    pub(crate) last_checked: Option<DateTime<Utc>>,
+    pub(crate) audit: Vec<audit::Finding>,
     pub(crate) enrolled: bool,
     pub(crate) enabled: bool,
     pub(crate) migration_candidate: bool,
@@ -237,6 +333,7 @@ impl StackStatus {
     /// Shared by status, the human table and filtered JSON.
     pub fn needs_attention(&self) -> bool {
         self.recovery_pending
+            || (self.monitoring && self.health.unhealthy())
             || !self.warnings.is_empty()
             || !matches!(
                 self.eligibility,
@@ -254,6 +351,7 @@ impl StackStatus {
                     "current"
                         | "updated"
                         | "would_change"
+                        | "available"
                         | "paused"
                         | "stopped"
                         | "excluded"
@@ -300,6 +398,13 @@ fn get(ctx: &Context, id: &str) -> AppResult<Option<Enrollment>> {
         )));
     }
     input::validate_options(&enrollment)?;
+    enrollment.policy.validate()?;
+    if enrollment.policy.managed
+        && (enrollment.workdir != ctx.config.compose.managed_root.join(id)
+            || enrollment.warn_on_config_drift)
+    {
+        return Err(Error::blocked("Managed stack path or drift policy changed"));
+    }
     enrollment.apply_input_policy(ctx);
     Ok(Some(enrollment))
 }
@@ -412,7 +517,17 @@ fn eligibility(
             "A previous image operation needs operator recovery before it can be retried",
         );
     }
-    if let Err(error) = input::audit(enrollment) {
+    if enrollment.policy.managed && !crate::is_root() {
+        return Eligibility::new("needs_root", "Use sudo to verify protected managed inputs");
+    }
+    if enrollment.policy.managed
+        && let Err(error) = migration::verify_integrity(enrollment)
+    {
+        return Eligibility::new("config_drift", error.message);
+    }
+    if enrollment.policy.auto_update
+        && let Err(error) = input::audit(enrollment)
+    {
         return Eligibility::new("untrusted_inputs", error.message);
     }
     if let Some(error) = discovery_error {
@@ -427,7 +542,10 @@ fn eligibility(
             "Running Compose labels do not match the enrolled project, workdir and ordered files",
         );
     }
-    if !matches(&ctx.config.compose.allow_databases) && containers.iter().any(Container::database) {
+    if enrollment.policy.auto_update
+        && !matches(&ctx.config.compose.allow_databases)
+        && containers.iter().any(Container::database)
+    {
         return Eligibility::new(
             "database",
             "Likely database stack requires an administrator opt-in",
@@ -472,13 +590,31 @@ fn enroll_command(id: &str, workdir: &Path, files: &[PathBuf]) -> Option<Vec<Str
 
 pub fn list(ctx: &Context) -> AppResult<StackList> {
     let enrollments = all(ctx)?;
-    let discovered = Engine::new(None).and_then(|engine| engine.projects());
+    let discovered = Engine::new(None)
+        .and_then(|engine| engine.containers(None, true, 25))
+        .map(|all| {
+            let mut map = BTreeMap::<String, Vec<Container>>::new();
+            for c in all {
+                if let Some(id) = c.project().filter(|s| input::project_name(s)) {
+                    map.entry(id.to_owned()).or_default().push(c);
+                }
+            }
+            map.retain(|id, rows| {
+                enrollments.contains_key(id) || rows.iter().any(Container::running)
+            });
+            map
+        });
     let (projects, discovery_error) = match discovered {
         Ok(projects) => (projects, None),
         Err(error) => (BTreeMap::new(), Some(error.message)),
     };
     let candidates = migration_candidates(ctx);
-    let ids: BTreeSet<_> = enrollments.keys().chain(projects.keys()).collect();
+    let pending = migration::pending(ctx)?;
+    let ids: BTreeSet<_> = enrollments
+        .keys()
+        .chain(projects.keys())
+        .chain(pending.iter())
+        .collect();
     let mut stacks = Vec::new();
     for id in ids {
         let enrollment = enrollments.get(id);
@@ -489,14 +625,16 @@ pub fn list(ctx: &Context) -> AppResult<StackList> {
             id,
             enrollment,
             containers,
-            state.recovery.is_some(),
+            state.recovery.is_some() || pending.contains(id),
             discovery_error.as_deref(),
         );
         let mut warnings: Vec<_> = enrollment
             .and_then(Enrollment::input_warning)
             .into_iter()
             .collect();
-        if let Some(enrollment) = enrollment.filter(|_| eligibility.code == "eligible") {
+        if let Some(enrollment) =
+            enrollment.filter(|e| eligibility.code == "eligible" && e.policy.auto_update)
+        {
             match Engine::new(enrollment.registry(ctx))
                 .and_then(|engine| update::check_drift(&engine, enrollment, containers))
             {
@@ -528,7 +666,40 @@ pub fn list(ctx: &Context) -> AppResult<StackList> {
         } else {
             None
         };
+        let mut policy = enrollment.map(|e| e.policy.clone()).unwrap_or_default();
+        if enrollment.is_some() {
+            health::restore(&mut policy, state.last_health.as_ref());
+        }
+        let health = health::observe(&policy, containers, discovery_error.is_some());
+        let audit = if crate::is_root() {
+            audit::summary(&files, workdir.as_deref())
+        } else {
+            vec![]
+        };
         stacks.push(StackStatus {
+            mode: if enrollment.is_none() {
+                "unenrolled"
+            } else if policy.managed {
+                "managed"
+            } else {
+                "enrolled"
+            },
+            update_policy: if enrollment.is_none() {
+                "none"
+            } else if policy.auto_update {
+                "automatic"
+            } else {
+                "check_only"
+            },
+            notifications: enrollment.is_some() && policy.notify,
+            ignored_services: policy.ignore.clone(),
+            migration_pending: pending.contains(id),
+            monitoring: enrollment.is_some_and(|e| {
+                e.enabled && policy.watch && !matches!(eligibility.code, "excluded" | "disabled")
+            }),
+            health,
+            audit,
+            last_checked: state.checked_at,
             id: id.clone(),
             project: id.clone(),
             workdir,
@@ -548,7 +719,7 @@ pub fn list(ctx: &Context) -> AppResult<StackList> {
             reason: eligibility.reason,
             warnings,
             last_result: state.last_result,
-            recovery_pending: state.recovery.is_some(),
+            recovery_pending: state.recovery.is_some() || pending.contains(id),
         });
     }
     Ok(StackList {
@@ -581,7 +752,10 @@ pub fn inspect(ctx: &Context, id: &str) -> AppResult<Inspection> {
                 "Unknown stack ID {id}. List projects with foreman docker stacks"
             )),
         })?;
-    let trusted_inputs = enrollment.as_ref().and_then(|e| input::audit(e).ok());
+    let trusted_inputs = enrollment
+        .as_ref()
+        .filter(|e| e.policy.auto_update)
+        .and_then(|e| input::audit(e).ok());
     let state = update::load(ctx, id)?;
     Ok(Inspection {
         stack,
@@ -599,7 +773,14 @@ pub fn inspect(ctx: &Context, id: &str) -> AppResult<Inspection> {
 
 pub fn command(ctx: &Context, action: DockerAction) -> AppResult<Report> {
     match action {
+        DockerAction::Migrate(opts) => migration::walk(ctx, opts),
+        DockerAction::Rollback { id, confirm } => migration::rollback(ctx, &id, confirm),
+        DockerAction::Policy { id, options } => health::policy(ctx, &id, options),
+        DockerAction::Health { id } => health::check(ctx, &id),
+        DockerAction::Audit { id } => audit::show(ctx, &id),
         DockerAction::Enroll {
+            auto_update,
+            check_only: _,
             file,
             overrides,
             project,
@@ -614,6 +795,7 @@ pub fn command(ctx: &Context, action: DockerAction) -> AppResult<Report> {
             project_directory,
             env_file,
             profiles,
+            auto_update,
         ),
         DockerAction::Show { .. } => Err(Error::invalid("Expected a Docker enrollment change")),
         DockerAction::Enable { id } => set_enabled(ctx, &id, true),
@@ -635,6 +817,7 @@ pub fn command(ctx: &Context, action: DockerAction) -> AppResult<Report> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn enroll(
     ctx: &Context,
     file: PathBuf,
@@ -643,6 +826,7 @@ fn enroll(
     project_directory: Option<PathBuf>,
     env_file: Option<PathBuf>,
     profiles: Vec<String>,
+    auto_update: bool,
 ) -> AppResult<Report> {
     if disabled(ctx) {
         return Err(Error::blocked("Docker module is disabled"));
@@ -678,6 +862,10 @@ fn enroll(
         warn_on_config_drift: false,
         registry_config: None,
         observed_inputs: vec![],
+        policy: Policy {
+            auto_update,
+            ..Default::default()
+        },
         relax_input_ownership: false,
     };
     input::validate_options(&enrollment)?;
@@ -707,20 +895,21 @@ fn enroll(
         ));
     }
     enrollment.apply_input_policy(ctx);
-    let mut warnings: Vec<_> = enrollment.input_warning().into_iter().collect();
-    match input::audit(&enrollment) {
-        Ok(inputs) => {
-            let resolved = input::render(&engine, &enrollment)?.name;
-            if enrollment.relax_input_ownership && resolved != enrollment.project {
-                return Err(Error::blocked(
-                    "Compose returned a different project than the configured ownership exception",
-                ));
-            }
-            enrollment.project = resolved;
-            enrollment.observed_inputs = inputs;
+    let warnings: Vec<_> = enrollment.input_warning().into_iter().collect();
+    if auto_update {
+        enrollment.observed_inputs = input::audit(&enrollment)?;
+        let resolved = input::render(&engine, &enrollment)?.name;
+        if !enrollment.project.is_empty() && enrollment.project != resolved {
+            return Err(Error::blocked("Compose project identity changed"));
         }
-        Err(error) if !matches.is_empty() => warnings.push(error.message),
-        Err(error) => return Err(error),
+        enrollment.project = resolved;
+    } else if !matches.contains(&&enrollment.project) {
+        return Err(Error::blocked(
+            "Check-only enrollment requires a matching running project. Inspect foreman docker stacks",
+        ));
+    }
+    if let Some(live) = projects.get(&enrollment.project) {
+        enrollment.policy.expected = health::inventory(live);
     }
     if projects
         .get(&enrollment.project)
@@ -819,6 +1008,7 @@ pub fn maintain(ctx: &Context, target: Option<&str>) -> AppResult<Report> {
     if let Some(target) = target {
         checked_id(target)?;
     }
+    migration::guard(ctx)?;
     let enrollments = all(ctx)?;
     if target.is_some_and(|target| !enrollments.contains_key(target)) {
         return Err(Error::invalid("Unknown enrolled Docker stack"));
@@ -839,6 +1029,7 @@ pub fn maintain(ctx: &Context, target: Option<&str>) -> AppResult<Report> {
 }
 
 pub fn validate_update_state(ctx: &Context<'_>) -> AppResult<()> {
+    migration::guard(ctx)?;
     all(ctx)?;
     update::ensure_no_recovery(ctx)
 }

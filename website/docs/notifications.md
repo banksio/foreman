@@ -17,6 +17,8 @@ Configure the webhook, the heartbeat, or both. A heartbeat requires both the cre
 
 The webhook receives JSON by HTTPS POST. It includes the event kind, outcome if available, schedule name if applicable, and UTC timestamp. Heartbeats use HTTPS GET after the configured job completes successfully. An endpoint must return a 2xx response.
 
+Stack events include `stack_id`. Watch for `stack_degraded`, `stack_recovered`, `stack_drift`, `update_available`, `migration_completed`, `migration_failed` and `migration_rolled_back`. A failed cutover can report both recovery and failure. Use `sudo foreman docker stack policy ID --notify false` to turn off stack events. A failed monitored check prevents a successful cycle heartbeat.
+
 Enable the daily notification timer if you want persistent reboot requirements checked between maintenance runs.
 
 ```bash

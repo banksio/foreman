@@ -8,14 +8,16 @@ use unicode_width::UnicodeWidthStr;
 impl StackFilter {
     pub fn matches(&self, row: &StackStatus) -> bool {
         (!self.enrolled || row.enrolled)
+            && (!self.in_place || row.mode == "enrolled")
+            && (!self.managed || row.mode == "managed")
             && (!self.unenrolled || !row.enrolled)
             && (!self.attention || row.needs_attention())
     }
 }
 pub(super) fn result_tone(code: &str) -> Tone {
     match code {
-        "failed" | "rollback_failed" | "recovery_pending" => Bad,
-        "updated" | "current" | "eligible" => Good,
+        "failed" | "down" | "degraded" | "rollback_failed" | "recovery_pending" => Bad,
+        "healthy" | "running" | "updated" | "current" | "eligible" => Good,
         "would_change" | "not_enrolled" => Info,
         "paused" | "excluded" | "external" | "stopped" | "disabled" => Muted,
         _ => Caution,
@@ -36,10 +38,12 @@ fn state(row: &StackStatus) -> (String, Tone) {
 }
 
 fn enrollment(row: &StackStatus) -> (&'static str, Tone) {
-    if row.enrolled {
-        ("Enrolled", Good)
+    if row.mode == "managed" {
+        ("Managed", Good)
+    } else if row.enrolled {
+        ("Enrolled", Info)
     } else {
-        ("Unenrolled", Info)
+        ("Unenrolled", Muted)
     }
 }
 
@@ -119,7 +123,7 @@ impl View {
         self.space();
         let directory = self.term.width >= 80 || self.term.full;
         let last = self.term.width >= 120 || self.term.verbose;
-        let mut headers = vec!["STACK ID", "ENROLLMENT", "STATUS"];
+        let mut headers = vec!["STACK ID", "MODE", "HEALTH", "STATUS"];
         if last {
             headers.push("LAST RESULT")
         }
@@ -132,7 +136,12 @@ impl View {
             .map(|r| {
                 let (e, t) = enrollment(r);
                 let (s, st) = state(r);
-                let mut cells = vec![Cell::new(&r.id, Bold), Cell::new(e, t), Cell::new(s, st)];
+                let mut cells = vec![
+                    Cell::new(&r.id, Bold),
+                    Cell::new(e, t),
+                    Cell::new(words(&r.health.status), result_tone(&r.health.status)),
+                    Cell::new(s, st),
+                ];
                 if last {
                     cells.push(r.last_result.as_ref().map_or_else(
                         || Cell::new("—", Muted),
@@ -179,6 +188,62 @@ impl View {
     }
 
     fn project(&mut self, row: &StackStatus) {
+        self.field(
+            "Health",
+            row.health.summary(),
+            result_tone(&row.health.status),
+        );
+        for issue in &row.health.issues {
+            self.line(issue, Bad)
+        }
+        if row.enrolled {
+            self.field("Updates", words(row.update_policy), Normal);
+            self.field(
+                "Cycle monitoring",
+                if row.monitoring { "On" } else { "Off" },
+                Normal,
+            );
+            self.field(
+                "Stack events",
+                if row.notifications {
+                    "On when configured"
+                } else {
+                    "Off"
+                },
+                Normal,
+            );
+            for (service, count) in &row.health.expected {
+                self.field("Expected", format!("{service} × {count}"), Normal)
+            }
+            for service in &row.ignored_services {
+                self.field("Ignored", service, Muted)
+            }
+            if let Some(at) = row.last_checked {
+                self.field("Last check", time(at), Normal)
+            }
+        }
+        if !row.audit.is_empty() {
+            self.field(
+                "Audit",
+                format!("{} static findings", row.audit.len()),
+                Caution,
+            );
+            if self.term.verbose {
+                for finding in &row.audit {
+                    self.field("Finding", finding, Caution)
+                }
+            } else {
+                self.exact(&format!("sudo foreman docker stack audit {}", row.id))
+            }
+        }
+        if row.migration_pending {
+            self.exact(&format!("sudo foreman docker stack rollback {}", row.id))
+        } else if !row.recovery_pending && row.mode != "managed" && !row.files.is_empty() {
+            self.exact(&format!(
+                "sudo foreman docker stack migrate {} --dry-run",
+                row.id
+            ))
+        }
         if let Some(reason) = &row.reason {
             self.field("Reason", reason, state(row).1)
         }
@@ -220,7 +285,7 @@ impl View {
         self.heading("Docker Compose");
         self.field("Stack ID", &row.id, Bold);
         let (label, tone) = enrollment(row);
-        self.field("Enrollment", label, tone);
+        self.field("Mode", label, tone);
         let (label, tone) = state(row);
         self.field("Status", label, tone);
         if let Some(error) = &inspection.discovery_error {

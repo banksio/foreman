@@ -202,6 +202,12 @@ enum DockerCommand {
 #[derive(Args, Debug, Default)]
 #[group(multiple = false)]
 struct StackFilter {
+    /// Only Foreman-managed projects.
+    #[arg(long)]
+    managed: bool,
+    /// Only projects enrolled at their existing paths.
+    #[arg(long)]
+    in_place: bool,
     /// Only enrolled projects.
     #[arg(long)]
     enrolled: bool,
@@ -519,7 +525,10 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
                 view.send();
                 return Ok(Outcome::Completed);
             }
-            cycle::reject_pending(&ctx)?;
+            if command.lock_immediately() {
+                cycle::reject_pending(&ctx)?;
+                docker::guard(&ctx)?;
+            }
             docker::command(&ctx, command)?
         }
         Command::SelfManage {
@@ -645,7 +654,7 @@ fn takes_maintenance_lock(command: &Command) -> bool {
         } => !matches!(action, ModuleCommand::List),
         Command::Docker {
             command: DockerCommand::Stack { command },
-        } => !matches!(command, docker::DockerAction::Show { .. }),
+        } => command.lock_immediately(),
         Command::Cycle { .. }
         | Command::Resume
         | Command::InstallStandalone { .. }

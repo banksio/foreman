@@ -312,6 +312,38 @@ impl Container {
         self.state.running && !self.state.paused && !self.state.restarting
     }
 
+    pub fn starting(&self) -> bool {
+        self.running()
+            && self
+                .state
+                .health
+                .as_ref()
+                .is_some_and(|h| h.status == "starting")
+    }
+    pub fn has_health_check(&self) -> bool {
+        self.state.health.is_some()
+    }
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.state.oom_killed {
+            Some("Out of memory")
+        } else if self.state.restarting {
+            Some("Restarting")
+        } else if self.state.paused {
+            Some("Container paused")
+        } else if !self.state.running {
+            Some("Stopped")
+        } else if self.restart_count >= 3 && (Utc::now() - self.started()).num_seconds() < 300 {
+            Some("Repeated restarts")
+        } else if !self.alive() {
+            Some("Health check not passing")
+        } else {
+            None
+        }
+    }
+    pub fn mounts(&self) -> &[Mount] {
+        self.mounts.as_deref().unwrap_or_default()
+    }
+
     pub fn alive(&self) -> bool {
         self.running()
             && !self.state.oom_killed
@@ -408,8 +440,16 @@ struct ContainerConfig {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct Mount {
-    destination: String,
+pub(super) struct Mount {
+    pub destination: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, rename = "Type")]
+    pub kind: String,
+    #[serde(default, rename = "RW")]
+    pub writable: bool,
 }
 
 #[derive(Debug, Deserialize)]

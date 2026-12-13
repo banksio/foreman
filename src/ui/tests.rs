@@ -21,6 +21,24 @@ fn terminal(width: usize) -> Terminal {
 fn stack(id: &str, code: &'static str) -> StackStatus {
     let enrolled = !matches!(code, "not_enrolled" | "external");
     StackStatus {
+        mode: if !enrolled {
+            "unenrolled"
+        } else if id == "caddy" {
+            "managed"
+        } else {
+            "enrolled"
+        },
+        update_policy: "check_only",
+        monitoring: enrolled,
+        notifications: enrolled,
+        ignored_services: Default::default(),
+        migration_pending: false,
+        last_checked: None,
+        audit: vec![],
+        health: crate::docker::Health {
+            status: "running".into(),
+            ..Default::default()
+        },
         id: id.into(),
         project: id.into(),
         workdir: Some(format!("/srv/containers/production/compose/projects/文書/{id}").into()),
@@ -78,8 +96,8 @@ fn inventory_snapshots() {
         }
         term.color = true;
         let colored = render(term, &list());
-        assert!(colored.contains("\x1b[32mEnrolled"));
-        assert!(colored.contains("\x1b[36mUnenrolled"));
+        assert!(colored.contains("\x1b[32mManaged"));
+        assert!(colored.contains("\x1b[36mEnrolled"));
         assert_eq!(ansi.replace_all(&colored, ""), plain);
         snapshot.push_str(&format!("--- {width} columns ---\n{plain}"));
     }
