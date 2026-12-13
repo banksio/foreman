@@ -9,7 +9,7 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum Kind {
+pub(crate) enum Kind {
     Cycle,
     Rollback,
     StaleReboot,
@@ -17,14 +17,14 @@ enum Kind {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
-struct Event {
-    kind: Kind,
+pub(crate) struct Event {
+    pub kind: Kind,
     outcome: Option<Outcome>,
     schedule: Option<String>,
-    at: DateTime<Utc>,
-    attempts: u8,
-    last_attempt: Option<DateTime<Utc>>,
-    delivered: bool,
+    pub at: DateTime<Utc>,
+    pub attempts: u8,
+    pub last_attempt: Option<DateTime<Utc>>,
+    pub delivered: bool,
 }
 
 impl Event {
@@ -65,25 +65,8 @@ impl State {
         self.reboot_observed_at
     }
 
-    pub fn last_delivery(&self) -> Option<String> {
-        let event = self.events.last()?;
-        let kind = match event.kind {
-            Kind::Cycle => "Cycle",
-            Kind::Rollback => "Rollback",
-            Kind::StaleReboot => "Stale reboot",
-            Kind::Heartbeat => "Heartbeat",
-        };
-        let outcome = if event.delivered {
-            "delivered"
-        } else if event.attempts > 0 {
-            "delivery failed"
-        } else {
-            "queued"
-        };
-        Some(format!(
-            "{kind} {outcome} ({})",
-            event.last_attempt.unwrap_or(event.at)
-        ))
+    pub fn latest_event(&self) -> Option<&Event> {
+        self.events.last()
     }
 }
 

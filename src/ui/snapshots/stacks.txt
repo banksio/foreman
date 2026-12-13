@@ -1,0 +1,80 @@
+--- 40 columns ---
+Docker Compose
+3 projects · 2 enrolled · 1 unenrolled
+Needs attention · 1
+
+STACK ID         caddy
+ENROLLMENT       Enrolled
+STATUS           Eligible
+
+STACK ID         immich
+ENROLLMENT       Enrolled
+STATUS           Config drift
+
+STACK ID         paperless
+ENROLLMENT       Unenrolled
+STATUS           Discovered
+
+Inspect a stack with foreman docker
+stack show <ID>
+foreman docker stack show immich
+--- 60 columns ---
+Docker Compose
+3 projects · 2 enrolled · 1 unenrolled
+Needs attention · 1
+
+STACK ID   ENROLLMENT  STATUS
+caddy      Enrolled    Eligible
+immich     Enrolled    Config drift
+paperless  Unenrolled  Discovered
+
+Inspect a stack with foreman docker stack show <ID>
+foreman docker stack show immich
+--- 80 columns ---
+Docker Compose
+3 projects · 2 enrolled · 1 unenrolled
+Needs attention · 1
+
+STACK ID   ENROLLMENT  STATUS        DIRECTORY
+caddy      Enrolled    Eligible      /srv/containers/produ…e/projects/文書/caddy
+immich     Enrolled    Config drift  /srv/containers/produ…/projects/文書/immich
+paperless  Unenrolled  Discovered    /srv/containers/produ…ojects/文書/paperless
+
+Inspect a stack with foreman docker stack show <ID>
+foreman docker stack show immich
+--- 100 columns ---
+Docker Compose
+3 projects · 2 enrolled · 1 unenrolled
+Needs attention · 1
+
+STACK ID   ENROLLMENT  STATUS        DIRECTORY
+caddy      Enrolled    Eligible      /srv/containers/production/compose/projects/文書/caddy
+immich     Enrolled    Config drift  /srv/containers/production/compose/projects/文書/immich
+paperless  Unenrolled  Discovered    /srv/containers/production/compose/projects/文書/paperless
+
+Inspect a stack with foreman docker stack show <ID>
+foreman docker stack show immich
+--- 120 columns ---
+Docker Compose
+3 projects · 2 enrolled · 1 unenrolled
+Needs attention · 1
+
+STACK ID   ENROLLMENT  STATUS        LAST RESULT  DIRECTORY
+caddy      Enrolled    Eligible      —            /srv/containers/production/compose/projects/文書/caddy
+immich     Enrolled    Config drift  —            /srv/containers/production/compose/projects/文書/immich
+paperless  Unenrolled  Discovered    —            /srv/containers/production/compose/projects/文書/paperless
+
+Inspect a stack with foreman docker stack show <ID>
+foreman docker stack show immich
+--- 160 columns ---
+Docker Compose
+3 projects · 2 enrolled · 1 unenrolled
+Needs attention · 1
+
+STACK ID   ENROLLMENT  STATUS        LAST RESULT  DIRECTORY
+caddy      Enrolled    Eligible      —            /srv/containers/production/compose/projects/文書/caddy
+immich     Enrolled    Config drift  —            /srv/containers/production/compose/projects/文書/immich
+paperless  Unenrolled  Discovered    —            /srv/containers/production/compose/projects/文書/paperless
+
+Inspect a stack with foreman docker stack show <ID>
+foreman docker stack show immich

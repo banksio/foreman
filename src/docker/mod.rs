@@ -77,7 +77,11 @@ impl DockerConfig {
 #[derive(Debug, Subcommand)]
 pub enum DockerAction {
     /// Enroll a local Compose project without changing its containers.
+    #[command(
+        after_help = "Example\n  sudo foreman docker stack enroll /srv/web/compose.yaml --project web"
+    )]
     Enroll {
+        /// Primary Compose file of the running project.
         file: PathBuf,
         /// Add an override Compose file. Repeat in deployment order.
         #[arg(long = "file")]
@@ -86,7 +90,7 @@ pub enum DockerAction {
         #[arg(long)]
         project: Option<String>,
         /// Match the project directory used at deployment.
-        #[arg(long)]
+        #[arg(long, value_name = "DIR")]
         project_directory: Option<PathBuf>,
         /// Use this file for Compose interpolation.
         #[arg(long)]
@@ -95,16 +99,31 @@ pub enum DockerAction {
         #[arg(long = "profile")]
         profiles: Vec<String>,
     },
-    /// Show eligibility and the most recent outcome of an enrolled project.
-    Show { id: String },
+    /// Inspect an enrolled or discovered stack by stack ID.
+    Show {
+        #[arg(help = "Stack ID from foreman docker stacks")]
+        id: String,
+    },
     /// Enable maintenance for an enrolled project.
-    Enable { id: String },
+    Enable {
+        #[arg(help = "Stack ID from foreman docker stacks")]
+        id: String,
+    },
     /// Pause maintenance for an enrolled project.
-    Disable { id: String },
+    Disable {
+        #[arg(help = "Stack ID from foreman docker stacks")]
+        id: String,
+    },
     /// Clear a remembered image failure after any rollback recovery is verified.
-    Retry { id: String },
+    Retry {
+        #[arg(help = "Stack ID from foreman docker stacks")]
+        id: String,
+    },
     /// Remove enrollment while retaining containers, images, volumes, and history.
-    Unenroll { id: String },
+    Unenroll {
+        #[arg(help = "Stack ID from foreman docker stacks")]
+        id: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -198,24 +217,58 @@ pub struct StackList {
 
 #[derive(Serialize, JsonSchema)]
 pub struct StackStatus {
-    id: String,
-    project: String,
-    workdir: Option<PathBuf>,
-    files: Vec<PathBuf>,
-    services: Vec<String>,
-    enrolled: bool,
-    enabled: bool,
-    migration_candidate: bool,
-    enroll_command: Option<Vec<String>>,
-    eligibility: &'static str,
-    reason: Option<String>,
-    warnings: Vec<String>,
-    last_result: Option<update::StackResult>,
-    recovery_pending: bool,
+    pub(crate) id: String,
+    pub(crate) project: String,
+    pub(crate) workdir: Option<PathBuf>,
+    pub(crate) files: Vec<PathBuf>,
+    pub(crate) services: Vec<String>,
+    pub(crate) enrolled: bool,
+    pub(crate) enabled: bool,
+    pub(crate) migration_candidate: bool,
+    pub(crate) enroll_command: Option<Vec<String>>,
+    pub(crate) eligibility: &'static str,
+    pub(crate) reason: Option<String>,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) last_result: Option<update::StackResult>,
+    pub(crate) recovery_pending: bool,
+}
+
+impl StackStatus {
+    /// Shared by status, the human table and filtered JSON.
+    pub fn needs_attention(&self) -> bool {
+        self.recovery_pending
+            || !self.warnings.is_empty()
+            || !matches!(
+                self.eligibility,
+                "eligible"
+                    | "not_enrolled"
+                    | "external"
+                    | "paused"
+                    | "excluded"
+                    | "stopped"
+                    | "disabled"
+            )
+            || self.last_result.as_ref().is_some_and(|r| {
+                !matches!(
+                    r.outcome.as_str(),
+                    "current"
+                        | "updated"
+                        | "would_change"
+                        | "paused"
+                        | "stopped"
+                        | "excluded"
+                        | "disabled"
+                )
+            })
+    }
+}
+
+pub fn valid_project_name(id: &str) -> bool {
+    input::project_name(id)
 }
 
 fn checked_id(id: &str) -> AppResult<()> {
-    if !input::project_name(id) {
+    if !valid_project_name(id) {
         return Err(Error::invalid("Invalid Docker stack ID"));
     }
     Ok(())
@@ -505,6 +558,45 @@ pub fn list(ctx: &Context) -> AppResult<StackList> {
     })
 }
 
+pub struct Inspection {
+    pub stack: StackStatus,
+    pub profiles: Vec<String>,
+    pub env_file: Option<PathBuf>,
+    pub trusted_inputs: Vec<input::TrustedInput>,
+    pub holds: Vec<update::Hold>,
+    pub recovery: Option<update::Recovery>,
+    pub discovery_error: Option<String>,
+}
+
+pub fn inspect(ctx: &Context, id: &str) -> AppResult<Inspection> {
+    let enrollment = get(ctx, id)?;
+    let inventory = list(ctx)?;
+    let stack = inventory
+        .stacks
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| match &inventory.discovery_error {
+            Some(reason) => Error::failed(format!("Cannot inspect {id}. {reason}")),
+            None => Error::invalid(format!(
+                "Unknown stack ID {id}. List projects with foreman docker stacks"
+            )),
+        })?;
+    let trusted_inputs = enrollment.as_ref().and_then(|e| input::audit(e).ok());
+    let state = update::load(ctx, id)?;
+    Ok(Inspection {
+        stack,
+        discovery_error: inventory.discovery_error,
+        profiles: enrollment
+            .as_ref()
+            .map(|e| e.profiles.clone())
+            .unwrap_or_default(),
+        env_file: enrollment.and_then(|e| e.env_file),
+        trusted_inputs: trusted_inputs.unwrap_or_default(),
+        recovery: state.recovery,
+        holds: state.holds,
+    })
+}
+
 pub fn command(ctx: &Context, action: DockerAction) -> AppResult<Report> {
     match action {
         DockerAction::Enroll {
@@ -523,20 +615,7 @@ pub fn command(ctx: &Context, action: DockerAction) -> AppResult<Report> {
             env_file,
             profiles,
         ),
-        DockerAction::Show { id } => {
-            let enrollment = get(ctx, &id)?
-                .ok_or_else(|| Error::invalid(format!("Unknown enrolled Docker stack {id}")))?;
-            let status = list(ctx)?
-                .stacks
-                .into_iter()
-                .find(|stack| stack.id == id)
-                .ok_or_else(|| Error::failed("Docker stack disappeared during inspection"))?;
-            let trusted_inputs = input::audit(&enrollment).unwrap_or_default();
-            let state = update::load(ctx, &id)?;
-            Ok(Report::new(Outcome::Completed, format!("{id}: {}", status.eligibility)).detail(
-                serde_json::json!({"status": status, "enrollment": enrollment, "trusted_inputs": trusted_inputs,
-                    "recovery": state.recovery, "holds": state.holds})))
-        }
+        DockerAction::Show { .. } => Err(Error::invalid("Expected a Docker enrollment change")),
         DockerAction::Enable { id } => set_enabled(ctx, &id, true),
         DockerAction::Disable { id } => set_enabled(ctx, &id, false),
         DockerAction::Retry { id } => {

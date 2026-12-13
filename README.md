@@ -10,7 +10,7 @@ On a supported 64-bit Debian-family host with Bash and administrative access:
 
 ```bash
 sudo apt-get install -y ca-certificates curl openssl jq netcat-openbsd
-curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.2.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.3.0/install.sh | bash
 foreman --version
 foreman status
 sudo foreman run --dry-run --no-reboot
@@ -19,6 +19,10 @@ sudo foreman run --dry-run --no-reboot
 The installer verifies the signed release and installs standalone Foreman. Use `sudo foreman self update` for later upgrades. Recurring maintenance is opt-in.
 
 For an existing Debian package, see [switch to standalone](https://banksio.github.io/foreman/recovery/#switch-from-the-debian-package-to-standalone).
+
+## Inspect maintenance
+
+Use `foreman status --verbose` to review saved phase results and provider availability. For Compose, start with `foreman docker stacks`, then use the **STACK ID** in `foreman docker stack show ID`. Use `--no-truncate` to see complete paths and `--json` on supported commands for scripts.
 
 ## Documentation
 
@@ -31,3 +35,5 @@ For an existing Debian package, see [switch to standalone](https://banksio.githu
 - [CLI reference](https://banksio.github.io/foreman/cli/)
 
 The documentation source lives in [website/docs](website/docs). Tagged builds and package checksums are available under [GitHub Releases](https://github.com/banksio/foreman/releases). See [AGENTS.md](AGENTS.md) for the repository workflow.
+
+Contributors and coding agents should read the [design system](DESIGN.md) before changing the interface.

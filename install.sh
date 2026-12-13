@@ -8,7 +8,7 @@
     exit 1
   }
 
-  tag=v0.2.1
+  tag=v0.3.0
   migration=()
   while [[ $# != 0 ]]; do
     case "$1" in
@@ -27,7 +27,7 @@
     esac
     shift
   done
-  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'Expected a stable tag such as v0.2.1.'
+  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'Expected a stable tag such as v0.3.0.'
 
   [[ $(uname -s) == Linux ]] || die 'This installer requires Linux.'
   for cmd in curl dpkg sha256sum mktemp jq openssl; do
@@ -65,6 +65,7 @@
 MCowBQYDK2VwAyEAIE0/ph5qM2blfwh6w9SVjLmZPnbBU3TEElGXhyDeWD0=
 -----END PUBLIC KEY-----
 FOREMAN_ROOT_KEY
+  printf 'Downloading Foreman %s for %s\n' "$tag" "$arch" >&2
   fetch keyring.json 65536
   fetch keyring.sig 64
   fetch manifest.json 65536
@@ -73,6 +74,7 @@ FOREMAN_ROOT_KEY
     openssl pkeyutl -verify -rawin -pubin -inkey "$temp/$1" -in "$temp/$2" -sigfile "$temp/$3" >/dev/null \
       || die "Signature verification failed for $2."
   }
+  printf 'Verifying publisher and signed release metadata\n' >&2
   verify root.pem keyring.json keyring.sig
   # Extract one current release key from the root-authorized keyring.
   jq -er --slurpfile manifest "$temp/manifest.json" '
@@ -89,12 +91,21 @@ FOREMAN_ROOT_KEY
     [.artifacts[] | select(.platform == $platform)] | select(length == 1 and .[0].file == $file) |
     .[0].sha256 | select(test("^[0-9a-f]{64}$"))
   ' "$temp/manifest.json") || die 'Invalid standalone release manifest.'
+  printf 'Downloading and verifying the executable\n' >&2
   fetch "$asset"
   (
     cd "$temp"
     printf '%s  %s\n' "$checksum" "$asset" | sha256sum --check --status
   ) || die "Signed checksum mismatch for $asset."
+  if [[ ${#migration[@]} != 0 ]]; then
+    printf 'Migrating the Debian installation. Review saved schedules after migration.\n' >&2
+  fi
+  printf 'Activating Foreman in /usr/local/bin\n' >&2
   chmod 0700 "$temp/$asset"
   "${elevate[@]}" "$temp/$asset" __install-standalone "$temp" "${migration[@]}"
   /usr/local/bin/foreman --version
+  printf '\nCheck the host and preview maintenance\n  foreman status\n  sudo foreman run --dry-run --no-reboot\n'
+  if [[ ${#migration[@]} != 0 ]]; then
+    printf 'Check saved jobs with foreman schedule list and reactivate them with sudo foreman schedule enable NAME.\n'
+  fi
 }

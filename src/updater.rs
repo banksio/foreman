@@ -641,7 +641,10 @@ pub fn update(ctx: &Context<'_>, check: bool) -> AppResult<Report> {
     if check {
         return Ok(Report::new(
             Outcome::Completed,
-            format!("Foreman {} is available", next.version),
+            format!(
+                "Installed {} · Available {}. Update with sudo foreman self update",
+                current.version, next.version
+            ),
         ));
     }
     let source = format!("{RELEASES}/download/v{}", next.version);

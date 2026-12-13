@@ -71,27 +71,15 @@ pub fn known(id: &str) -> bool {
 
 #[derive(Serialize, JsonSchema)]
 pub struct ModuleStatus {
-    id: &'static str,
-    version: &'static str,
-    phases: &'static [Step],
-    requires: &'static [&'static str],
-    command_group: Option<&'static str>,
-    exclusive_resource: Option<&'static str>,
-    enabled: bool,
-    available: bool,
-    reason: &'static str,
-}
-
-impl ModuleStatus {
-    pub fn line(&self) -> String {
-        format!(
-            "{:18} {:9} {}  {}",
-            self.id,
-            if self.enabled { "enabled" } else { "inactive" },
-            self.version,
-            self.reason
-        )
-    }
+    pub(crate) id: &'static str,
+    pub(crate) version: &'static str,
+    pub(crate) phases: &'static [Step],
+    pub(crate) requires: &'static [&'static str],
+    pub(crate) command_group: Option<&'static str>,
+    pub(crate) exclusive_resource: Option<&'static str>,
+    pub(crate) enabled: bool,
+    pub(crate) available: bool,
+    pub(crate) reason: &'static str,
 }
 
 pub fn list(ctx: &Context<'_>) -> Vec<ModuleStatus> {

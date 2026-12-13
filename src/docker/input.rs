@@ -12,10 +12,10 @@ use super::{Enrollment, engine::Engine};
 use crate::{AppResult, Error};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct TrustedInput {
-    path: PathBuf,
-    owner: u32,
-    mode: u32,
+pub(crate) struct TrustedInput {
+    pub path: PathBuf,
+    pub owner: u32,
+    pub mode: u32,
 }
 
 pub(super) fn project_name(value: &str) -> bool {

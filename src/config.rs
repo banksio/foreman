@@ -308,8 +308,19 @@ fn read_table(path: &Path) -> AppResult<Option<Value>> {
         .map(|text| {
             toml::from_str(&text).map_err(|error| {
                 // TOML diagnostics can include source lines. Keep values out of logs.
+                let location = error
+                    .span()
+                    .map(|span| {
+                        let line = text.as_bytes()[..span.start]
+                            .iter()
+                            .filter(|b| **b == b'\n')
+                            .count()
+                            + 1;
+                        format!(" at line {line}")
+                    })
+                    .unwrap_or_default();
                 Error::invalid(format!(
-                    "Invalid TOML in {} ({})",
+                    "Invalid TOML in {}{location} ({})",
                     path.display(),
                     error.message().lines().next().unwrap_or("parse error")
                 ))

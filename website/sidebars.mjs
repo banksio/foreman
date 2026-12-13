@@ -4,9 +4,11 @@ export default {
     'compatibility',
     {
       type: 'category',
-      label: 'Operations',
-      items: ['maintenance', 'schedules', 'docker', 'notifications', 'recovery'],
+      label: 'Daily operations',
+      items: ['maintenance', 'schedules', 'notifications'],
     },
+    'docker',
+    'recovery',
     {
       type: 'category',
       label: 'Reference',
