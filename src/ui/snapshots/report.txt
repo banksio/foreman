@@ -1,0 +1,11 @@
+Upgrade          Planned · Would change packages
+Removals         1
+Remove           obsolete (amd64)
+Disk             Completed · Filesystem usage
+FILESYSTEM  USED     FREE  INODES
+/            97%  1.0 KiB       —
+
+Directory usage
+DIRECTORY     SIZE
+/large     2.0 KiB
+/tiny        512 B

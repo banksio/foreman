@@ -18,7 +18,7 @@ use super::{
 use crate::{AppResult, Context, Error, Outcome, Report, process, store};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
-pub(super) struct StackResult {
+pub(crate) struct StackResult {
     pub id: String,
     pub outcome: String,
     pub reason: String,
@@ -41,31 +41,31 @@ impl StackResult {
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
-pub(super) struct ImageChange {
-    service: String,
-    reference: String,
-    old_id: String,
-    new_id: String,
-    manifest: String,
-    platform: String,
-    old_version: Option<String>,
-    new_version: Option<String>,
-    replicas: usize,
+pub(crate) struct ImageChange {
+    pub service: String,
+    pub reference: String,
+    pub old_id: String,
+    pub new_id: String,
+    pub manifest: String,
+    pub platform: String,
+    pub old_version: Option<String>,
+    pub new_version: Option<String>,
+    pub replicas: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct Recovery {
-    workdir: PathBuf,
-    files: Vec<PathBuf>,
-    changes: Vec<ImageChange>,
-    at: DateTime<Utc>,
+pub(crate) struct Recovery {
+    pub workdir: PathBuf,
+    pub files: Vec<PathBuf>,
+    pub changes: Vec<ImageChange>,
+    pub at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct Hold {
-    image: String,
-    tag: String,
-    expires_at: DateTime<Utc>,
+pub(crate) struct Hold {
+    pub image: String,
+    pub tag: String,
+    pub expires_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

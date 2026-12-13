@@ -40,33 +40,54 @@ pub enum Action {
     /// List maintenance schedules.
     List,
     /// Show the calendar, next start, and last attempt for a schedule.
-    Show { name: String },
-    /// Add and enable a named maintenance schedule.
-    Add {
+    Show {
+        #[arg(help = "Schedule name from foreman schedule list")]
         name: String,
-        #[arg(long)]
+    },
+    /// Add and enable a named maintenance schedule.
+    #[command(
+        after_help = "Example\n  sudo foreman schedule add weekly --calendar 'Sun *-*-* 03:30:00'"
+    )]
+    Add {
+        /// Schedule name (lowercase letters, digits and hyphens).
+        name: String,
+        #[arg(long, help = "systemd calendar expression in host time")]
         calendar: String,
         #[arg(long, value_enum, default_value = "cycle")]
+        /// Maintenance step to run.
         run: Step,
         #[arg(long, value_enum, default_value = "inherit")]
+        /// Inherit host policy or prevent reboots.
         reboot: JobReboot,
     },
     /// Change an existing schedule.
     Edit {
+        /// Schedule name (lowercase letters, digits and hyphens).
         name: String,
-        #[arg(long)]
+        #[arg(long, help = "systemd calendar expression in host time")]
         calendar: Option<String>,
         #[arg(long, value_enum)]
+        /// New maintenance step.
         run: Option<Step>,
         #[arg(long, value_enum)]
+        /// New reboot policy.
         reboot: Option<JobReboot>,
     },
     /// Enable a paused schedule.
-    Enable { name: String },
+    Enable {
+        #[arg(help = "Schedule name from foreman schedule list")]
+        name: String,
+    },
     /// Pause future starts.
-    Disable { name: String },
+    Disable {
+        #[arg(help = "Schedule name from foreman schedule list")]
+        name: String,
+    },
     /// Remove a schedule and its timer.
-    Remove { name: String },
+    Remove {
+        #[arg(help = "Schedule name from foreman schedule list")]
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -347,7 +368,18 @@ pub fn command(ctx: &Context<'_>, action: Action) -> AppResult<Report> {
     let summary = if removal {
         format!("Removed schedule {name}")
     } else {
-        format!("Saved schedule {name}")
+        format!(
+            "{} schedule {name} · {} · {} · reboot {}",
+            match action {
+                Action::Enable { .. } => "Enabled",
+                Action::Disable { .. } => "Paused",
+                Action::Add { .. } => "Created and enabled",
+                _ => "Updated",
+            },
+            job.run.name(),
+            job.calendar,
+            job.reboot.as_str()
+        )
     };
     let mut report = Report::new(Outcome::Completed, summary);
     if let Some(preview) = preview {

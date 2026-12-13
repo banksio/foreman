@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Adapt human-readable tables and maintenance reports to terminal width, with semantic colours and a `--no-truncate` option. Scripts should consume the unchanged versioned JSON interface.
+- Inspect discovered Compose projects by stack ID and filter inventories by enrollment or attention.
+- Improve installation guidance, command help, operator documentation and the documentation homepage.
+
 ## 0.2.1
 
 - Make the signed standalone build the default and only quick-installer target.

@@ -1,73 +1,114 @@
+.home {
+  flex: 1;
+  background: radial-gradient(ellipse 58% 54% at 71% 24%, var(--foreman-hero-glow), transparent);
+  padding: 0 clamp(1.25rem, 5vw, 5rem);
+}
+.hero, .guides {
+  max-width: 73rem;
+  margin: 0 auto;
+}
 .hero {
   display: grid;
-  flex: 1;
-  place-items: center;
-  min-height: calc(100svh - var(--ifm-navbar-height));
-  padding: 4rem 1.25rem;
-  background: radial-gradient(ellipse 72% 58% at 50% 19%, var(--foreman-hero-glow), transparent);
-  text-align: center;
+  grid-template-columns: 0.9fr 1.1fr;
+  gap: clamp(2rem, 5vw, 5rem);
+  align-items: center;
+  padding: clamp(4rem, 10vw, 9rem) 0;
 }
-
-.content {
-  max-width: 42rem;
+.hero > *, .links > * { min-width: 0; }
+.eyebrow {
+  color: var(--ifm-color-primary);
+  font-size: 0.8rem;
+  font-weight: 750;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  margin-bottom: 1rem;
 }
-
-.content h1 {
-  margin: 0;
-  font-size: clamp(3.75rem, 11vw, 8.5rem);
+.hero h1 {
+  font-size: clamp(3.25rem, 7.2vw, 6rem);
   line-height: 1;
-  letter-spacing: -0.065em;
+  letter-spacing: -0.06em;
 }
-
-.content p {
-  max-width: 31rem;
-  margin: 1.5rem auto 0;
+.description {
+  font-size: clamp(1.125rem, 1.6vw, 1.35rem);
+  line-height: 1.55;
+  max-width: 34rem;
   color: var(--ifm-font-color-secondary);
-  font-size: clamp(1.125rem, 3vw, 1.5rem);
-  text-wrap: balance;
+  text-wrap: pretty;
 }
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.75rem;
-  margin-top: 2rem;
-}
-
+.actions {display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 2rem;}
 .actions a {
   display: inline-flex;
+  gap: 1rem;
   align-items: center;
   justify-content: center;
   min-height: 3rem;
-  padding: 0.5rem 1.25rem;
+  padding: .55rem 1.2rem;
+  border-radius: .45rem;
   border: 1px solid transparent;
-  border-radius: 0.375rem;
   font-weight: 700;
   text-decoration: none;
 }
-
-.actions a:focus-visible {
-  outline: 2px solid var(--ifm-color-primary);
-  outline-offset: 4px;
-}
-
-.actions .start {
-  background: var(--foreman-yellow);
-  color: #241b08;
-}
-
-.actions .start:hover {
-  background: #ffdf7e;
-  color: #241b08;
-}
-
-.actions .github {
+.actions .start {background: var(--foreman-yellow); color: #241b08;}
+.actions .start:hover {background: #ffdf7e;}
+.actions .reference {
   border-color: var(--ifm-color-emphasis-400);
   color: var(--ifm-font-color-base);
 }
+.actions .reference:hover {border-color: var(--ifm-color-primary);}
+.terminal {
+  background: #191b1f;
+  border-radius: .8rem;
+  border: 1px solid #383b43;
+  box-shadow: 0 1.25rem 3rem #16120b24;
+  margin: 0;
+}
+.terminal figcaption {
+  color: #d4d6db;
+  font-size: .85rem;
+  font-weight: 600;
+  padding: .8rem 1.4rem;
+  border-bottom: 1px solid #36383e;
+}
+.terminal figcaption span {
+  margin-right: .45rem;
+  font-family: var(--ifm-font-family-monospace);
+  font-weight: bold;
+}
+.terminal pre {
+  padding: clamp(.9rem, 2vw, 1.8rem);
+  margin: 0;
+  background: transparent;
+  color: #f5f5f8;
+  line-height: 1.75;
+  font-size: clamp(.8rem, 1.12vw, .95rem);
+  white-space: pre;
+  overflow-x: auto;
+}
+.terminal code {font-size: inherit; color: inherit;}
+.terminal figcaption span, .prompt {color: var(--foreman-yellow);}
+.green {color: #83e8ad;}
+.cyan {color: #86dffb;}
+.hint, .grey {color: #b0b7c4;}
+.guides {border-top: 1px solid var(--ifm-color-emphasis-300); padding: 2.25rem 0 4rem;}
+.guides h2 {font-size: 1.55rem; letter-spacing: -.03em;}
+.links {display: grid; grid-template-columns: repeat(4, 1fr); gap: 2rem;}
+.links a {display: grid; gap: .5rem; align-content: start; text-decoration: none;}
+.links a:hover strong {text-decoration: underline; text-underline-offset: .2em;}
+.links a > span {color: var(--ifm-font-color-secondary); font-size: .96rem;}
+@media (max-width: 980px) {
+  .hero {grid-template-columns: 1fr; padding: 3rem 0;}
+  .hero, .guides {max-width: 42rem;}
+  .links {grid-template-columns: repeat(2, 1fr);}
+}
+@media (max-width: 560px) {
+  .links {grid-template-columns: 1fr; gap: 1.5rem;}
+  .actions a {flex: 1 1 auto;}
+}
 
-.actions .github:hover {
-  border-color: var(--ifm-color-primary);
-  color: var(--ifm-color-primary);
+@media (max-width: 480px) {
+  .hint {display: none;}
+}
+@media (max-width: 375px) {
+  .count {display: none;}
+  .terminal pre {padding: .75rem .5rem; font-size: .75rem;}
 }

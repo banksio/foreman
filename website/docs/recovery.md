@@ -3,6 +3,19 @@ title: Troubleshooting, migration, and removal
 description: Recover pending work, move from Python Foreman, and retain history on removal.
 ---
 
+## Find a symptom
+
+| Message or symptom | First check |
+| --- | --- |
+| Busy or pending cycle | Run `foreman status --verbose` and check the current phase before retrying. |
+| Waiting for the reboot window | Check the host clock, local window and [continuation policy](./maintenance.md#reboots-and-continuation). |
+| No next start or missed timer | Inspect `foreman schedule show NAME` and the [systemd journal](./schedules.md#inspect-runs). |
+| Discovery unavailable | Check Docker Engine access and the Compose plugin. Saved enrollments can still appear. |
+| Config drift or identity mismatch | Run `foreman docker stack show ID` and compare the project's name, directory and ordered files with the running deployment. |
+| Recovery required | Inspect the stack and verify the running images and health before clearing any remembered failure. [Rollback behaviour](./docker.md#eligibility-and-health-checks) |
+| Cannot measure filesystem | Verify the path is mounted and readable. Check byte and inode usage with `foreman run disk`. |
+| Delivery failed | Check the [notification service journal](./notifications.md) separately from maintenance history. |
+
 ## Inspect a blocked or waiting run
 
 ```bash
@@ -55,7 +68,7 @@ Resolve pending maintenance or Docker rollback work before switching.
 
 ```bash
 sudo apt-get install -y ca-certificates curl openssl jq netcat-openbsd
-curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.2.1/install.sh | bash -s -- --migrate-deb
+curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.3.0/install.sh | bash -s -- --migrate-deb
 hash -r
 foreman self update --check
 ```

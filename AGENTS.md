@@ -15,3 +15,11 @@
 - Run `npm ci` and `npm run build` from `website/` for documentation changes. Update the Markdown guides when CLI behavior, configuration, paths, providers, or compatibility change.
 - Keep credentials in protected files. Avoid storing them in fixture output, command lines, logs, and JSON.
 - Explain release-affecting changes and unverified platform checks in the pull request. A green container smoke test verifies package lifecycle and CLI entry points. A real boot and post-reboot continuation need a systemd host.
+
+## User interface and experience
+
+- Read [DESIGN.md](DESIGN.md) before changing user-facing behaviour. It is the authoritative specification for CLI output, help, the installer and the documentation site.
+- Reuse the shared renderer and semantic styles in `src/ui/`. Avoid ad hoc ANSI escapes, fixed-width tables and provider-specific presentation code.
+- Match identifier headings to command arguments. Preserve accessibility, safety warnings, preview semantics and machine-readable contracts.
+- Check narrow terminals, long values, disabled colour and redirected output. Update operator documentation and affected snapshots with the change.
+- Document new or changed conventions and their rationale in DESIGN.md in the same change.

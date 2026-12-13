@@ -12,7 +12,7 @@ Use a [supported 64-bit Debian-family host](./compatibility.md) with administrat
 ```bash
 sudo apt-get update
 sudo apt-get install -y ca-certificates curl openssl jq netcat-openbsd
-curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.2.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.3.0/install.sh | bash
 ```
 
 The installer verifies the signed release and puts Foreman in `/usr/local/bin` with a root-owned receipt. The installer can also be downloaded and reviewed before running `bash install.sh`.
@@ -38,7 +38,7 @@ foreman status
 sudo foreman run --dry-run --no-reboot
 ```
 
-Status shows the selected profile and provider availability. Preview uses existing local APT metadata and can run with elevated privileges when Docker and other host observations require it. A real run refreshes the package indexes and evaluates the resulting plan again.
+Status highlights work needing attention and shows the reboot policy and live storage. Use `foreman status --verbose` to inspect individual providers. The preview starts with **Maintenance preview** and **No changes will be applied**. Preview uses existing local APT metadata and can run with elevated privileges when Docker and other host observations require it. A real run refreshes the package indexes and evaluates the resulting plan again.
 
 ## Run maintenance
 

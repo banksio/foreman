@@ -21,12 +21,22 @@ Run `foreman --help` for the global options and a command with `--help` for its 
 | `foreman status [--json]` | Inspect host, provider, disk, reboot, and recent run information. |
 | `foreman schedule [list]` | Show named jobs. Use `show`, `add`, `edit`, `enable`, `disable` or `remove` for one job. |
 | `foreman docker stacks` | Discover running Compose projects and list enrollments. |
-| `foreman docker stack` | Use `enroll`, `show`, `enable`, `disable`, `retry` or `unenroll` for one project. |
+| `foreman docker stack` | Use `enroll`, `show`, `enable`, `disable`, `retry` or `unenroll` for one project. Use `show` for discovered projects too. |
 | `foreman modules list` | Inspect installed providers. Use `modules enable` or `modules disable` to change activation where supported. |
 | `foreman self version`, `foreman --version` | Print the installed binary's version. |
 | `foreman self update [--check]` | Check or install the latest signed stable release for a standalone installation. Updating requires root. Existing Debian installations can switch to standalone with `install.sh --migrate-deb`. |
 
 Use `--dry-run` with `run` to preview. The mutually exclusive `--no-reboot` and `--reboot-now` flags apply to `run`. `--verbose` increases detail and `--no-progress` suppresses activity indicators and live APT progress. Interactive runs show download and package application percentages reported by APT. Set `--color auto|always|never` for terminal output. Automatic color respects redirected output and `NO_COLOR`.
+
+## Reading the output
+
+- `foreman status` summarises the host. Use `foreman status --verbose` for recorded phases, provider selection and detailed inventories.
+- Use **STACK ID** with `foreman docker stack show ID`, **SCHEDULE NAME** with `foreman schedule show NAME` and **MODULE ID** with `sudo foreman modules enable ID`.
+- Lists adapt to the terminal. Wider windows show more columns. A middle ellipsis shortens paths. Use `--no-truncate` for complete values, including directories on narrow terminals.
+- Green indicates success or enrollment, cyan marks information, yellow calls for attention and red marks failures or critical conditions. Read the labels for the exact state. Explicit colour settings override the environment. In auto mode, nonempty `NO_COLOR` takes precedence over `FORCE_COLOR`.
+- Redirected human output keeps full paths. Progress and diagnostics use standard error. Use JSON for scripts that need stable field names.
+
+Choose one of `--enrolled`, `--unenrolled` or `--attention` on `docker stacks`. Filters also work with `--json`. [Reading the inventory](./docker.md#find-a-stack-id)
 
 ## Exit codes
 
