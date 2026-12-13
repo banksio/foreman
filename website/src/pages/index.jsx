@@ -19,10 +19,10 @@ function Terminal() {
         <span className={styles.prompt}>$ </span>foreman docker stacks{'\n\n'}
         <strong>Docker Compose</strong>{'\n'}
         <span className={styles.count}>3 projects · </span>2 enrolled · 1 unenrolled{'\n\n'}
-        <strong>STACK ID   ENROLLMENT  STATUS</strong>{'\n'}
-        caddy{'      '}<span className={styles.green}>Enrolled    Eligible</span>{'\n'}
-        grafana{'    '}<span className={styles.green}>Enrolled</span>{'    '}<span className={styles.grey}>Paused</span>{'\n'}
-        paperless{'  '}<span className={styles.cyan}>Unenrolled  Discovered</span>{'\n\n'}
+        <strong>STACK ID   MODE        HEALTH   STATUS</strong>{'\n'}
+        caddy{'      '}<span className={styles.green}>Managed     Healthy  Eligible</span>{'\n'}
+        grafana{'    '}<span className={styles.cyan}>Enrolled</span>{'    Running  '}<span className={styles.grey}>Paused</span>{'\n'}
+        paperless{'  '}<span className={styles.grey}>Unenrolled  Running  Discovered</span>{'\n\n'}
         <span className={styles.hint}>Inspect a stack with foreman docker stack show &lt;ID&gt;{'\n'}</span>
         <span className={styles.cyan}>foreman docker stack show caddy</span>
       </code></pre>

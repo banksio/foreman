@@ -23,6 +23,7 @@ remove_old = true
 keep_previous = 1
 
 [compose]
+managed_root = "/srv/foreman"
 enabled = true
 exclude = []
 allow_databases = []

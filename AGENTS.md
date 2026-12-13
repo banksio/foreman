@@ -22,4 +22,5 @@
 - Reuse the shared renderer and semantic styles in `src/ui/`. Avoid ad hoc ANSI escapes, fixed-width tables and provider-specific presentation code.
 - Match identifier headings to command arguments. Preserve accessibility, safety warnings, preview semantics and machine-readable contracts.
 - Check narrow terminals, long values, disabled colour and redirected output. Update operator documentation and affected snapshots with the change.
+- Keep guided Docker changes separate from scheduled work. Test plan invalidation, failed recreation and rollback on a disposable Docker daemon. Follow the mode and health definitions in DESIGN.md.
 - Document new or changed conventions and their rationale in DESIGN.md in the same change.

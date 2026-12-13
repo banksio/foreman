@@ -106,7 +106,7 @@ pub(super) fn exists(path: &Path) -> AppResult<bool> {
     }
 }
 
-fn read(path: &Path) -> AppResult<String> {
+pub(super) fn read(path: &Path) -> AppResult<String> {
     use std::io::Read;
     const LIMIT: u64 = 1024 * 1024;
     let mut contents = String::new();

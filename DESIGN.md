@@ -26,8 +26,8 @@ Use the semantic roles in `src/ui/style.rs`. Colour reinforces a text label. The
 | --- | --- | --- |
 | Bold | Terminal foreground, bold | Headings and identifiers |
 | Normal | Terminal foreground | Explanations and measurements |
-| Good | Green | Enrolled, enabled, eligible, completed |
-| Info | Cyan | Discovered, unenrolled, planned, inspection commands |
+| Good | Green | Managed, running, healthy, enabled, eligible, completed |
+| Info | Cyan | Enrolled in place, discovered, planned, inspection commands |
 | Caution | Yellow | Waiting, blocked, drift, busy, warnings |
 | Bad | Red | Invalid, failed, recovery required, critical usage |
 | Muted | Secondary grey | Paused, skipped, paths, secondary information |
@@ -58,8 +58,8 @@ paperless  not_enrolled  discovered  Explicit enrollment is required
 Prefer a table with the command in the detail view.
 
 ```text
-STACK ID   ENROLLMENT  STATUS      DIRECTORY
-paperless  Unenrolled  Discovered  /srv/docker/…/paperless
+STACK ID   MODE        HEALTH   STATUS      DIRECTORY
+paperless  Unenrolled  Running  Discovered  /srv/docker/…/paperless
 
 foreman docker stack show paperless
 ```
@@ -68,18 +68,25 @@ A narrow terminal can show the same essentials vertically.
 
 ```text
 STACK ID         paperless
-ENROLLMENT       Unenrolled
+MODE             Unenrolled
+HEALTH           Running
 STATUS           Discovered
 ```
 
 ## Commands, safety and automation
 
-- Keep commands noninteractive. Explain arguments, required privileges, defaults, examples and consequences in help. Offer a relevant read-only check before suggesting changes. Only suggest `--dry-run` on `run`.
+- Keep commands noninteractive unless the operator explicitly opens a guided walkthrough. Explain arguments, required privileges, defaults, examples and consequences in help. Offer a relevant read-only check before suggesting changes. Suggest `--dry-run` on `run` and `docker stack migrate`.
 - Announce previews and effective reboot policy. Show one durable result per phase. Use real progress when available and simple activity text otherwise. Explain waits and retained checkpoints without promising a reboot or successful continuation.
 - Send results to stdout, warnings, errors and progress to stderr. Errors identify the outcome, the cause and a useful next step. Never print secrets or interpolate an untrusted value into a shell example without validation and quoting. Suppress unsafe suggestions.
 - Strip terminal controls and directional overrides. Keep data on one table line. Honour `--color auto|always|never`, `NO_COLOR`, `FORCE_COLOR`, dumb terminals and `--no-progress`. Under auto, a nonempty NO_COLOR wins over FORCE_COLOR. Explicit CLI colour settings override environment preferences.
 - Piped human output keeps complete values with no automatic styling or live updates. A closed pipe must not interrupt maintenance. JSON is the supported automation interface. Preserve schema version, field meanings and exit codes. Never add prose, ANSI or progress to a JSON document.
 - Keep installer messages brief. Announce verification before activation and describe the installed version, path and next inspection command. Explain migration effects.
+
+## Stack modes and guided changes
+
+- **STACK ID** always identifies a project. **MODE** names its relationship to Foreman. Use muted Unenrolled, cyan Enrolled for in-place projects and green Managed. Preserve the inclusive `--enrolled` filter. **HEALTH** describes live replicas, **STATUS** describes eligibility and **LAST RESULT** describes a past run. A running container without a Docker health check cannot establish application health.
+- Use the shared walk renderer for explicit interactive commands. Number the steps, disclose the paths and downtime, show the effects of each choice and make optional hardening opt-in. Hide resolved configuration and secret contents. Use the exact stack ID for final confirmation. EOF, interruption and a blank confirmation cancel before writes.
+- Offer a read-only preview for automation. A saved review plan requires an explicit destination. Revalidate under the maintenance lock after approval. Never prompt in scheduled work, redirected sessions or JSON output. Recovery instructions must distinguish migration rollback from image recovery.
 
 ## Adding a command
 

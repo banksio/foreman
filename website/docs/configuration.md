@@ -18,6 +18,7 @@ Foreman reads the main file, then drop-ins in lexical order, then the dedicated 
 | `reboot` | `watch_services`, `cooldown_hours`, `pending_days` | Watch `ssh`, with 24 hours between managed attempts and a seven-day pending cycle lifetime. |
 | `kernels` | `remove_old`, `keep_previous` | Cleanup enabled with the newest and one older kernel per flavour retained. The running kernel remains protected. |
 | `compose` | `enabled`, `exclude`, `allow_databases` | Enabled where Docker and Compose are available. Enrollment, exclusions and database opt-ins start empty. |
+| `compose` | `managed_root` | Dedicated root-controlled directory, default `/srv/foreman`. Set before migration. Moving the configured root invalidates existing managed paths. |
 | `compose` | `registry_config` | Optional absolute path to a root-controlled Docker configuration directory. |
 | `compose` | `health_timeout`, `settle`, `boot_settle` | 180 seconds to reach stable health, 15 seconds of observation, and a 60-second Docker boot settle period. |
 | `compose` | `prune_dangling`, `prune_tagged_days` | Dangling cleanup enabled for eligible runs. A value of zero disables age-based tagged cleanup. |
