@@ -158,6 +158,8 @@ pub enum Step {
     Cycle,
     Preflight,
     Upgrade,
+    /// Run enrolled host update categories without rebooting.
+    Updates,
     Reboot,
     Kernels,
     Workloads,
@@ -171,6 +173,7 @@ impl Step {
             Self::Cycle => "cycle",
             Self::Preflight => "preflight",
             Self::Upgrade => "upgrade",
+            Self::Updates => "updates",
             Self::Reboot => "reboot",
             Self::Kernels => "kernels",
             Self::Workloads => "workloads",

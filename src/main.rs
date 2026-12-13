@@ -11,6 +11,7 @@ mod store;
 mod systemd;
 mod ui;
 mod updater;
+mod updates;
 use ui::progress::emit_provider_event;
 use ui::{Terminal, View, phase_result};
 
@@ -39,12 +40,12 @@ const STYLES: Styles = Styles::styled()
 
 /// Local maintenance for Debian-family hosts.
 #[derive(Debug, Parser)]
-#[command(version, arg_required_else_help = true, styles = STYLES, after_help="Inspect\n  foreman status\n  foreman docker stacks\n  foreman modules list\n\nMaintain\n  sudo foreman run --dry-run --no-reboot\n  foreman schedule list\n\nUse sudo for changes. Add --help to any command for details.")]
+#[command(version, arg_required_else_help = true, styles = STYLES, after_help="Inspect\n  foreman status\n  foreman updates status\n  foreman docker stacks\n  foreman modules list\n\nMaintain\n  sudo foreman run --dry-run --no-reboot\n  foreman schedule list\n\nUse sudo for changes. Add --help to any command for details.")]
 struct Cli {
     #[arg(
         long,
         global = true,
-        help = "JSON for status, schedule list, docker stacks and modules list"
+        help = "JSON for status, updates status, schedule list, docker stacks and modules list"
     )]
     json: bool,
     #[arg(
@@ -106,6 +107,11 @@ enum Command {
         after_help = "Preview with sudo foreman run --dry-run --no-reboot\nTarget a stack with sudo foreman run compose --stack ID --dry-run"
     )]
     Run(Run),
+    /// Inspect automatic updates and transfer scheduling between the system and Foreman.
+    Updates {
+        #[command(subcommand)]
+        command: updates::Action,
+    },
     /// Manage pending maintenance.
     Cycle {
         #[command(subcommand)]
@@ -163,6 +169,9 @@ struct Run {
     #[arg(value_enum, default_value = "cycle")]
     /// Maintenance step. Changes require root.
     step: Step,
+    /// Limit run updates to one enrolled category.
+    #[arg(long, value_name = "CATEGORY")]
+    category: Option<String>,
     #[arg(long, help = "Preview using read-only checks and simulations")]
     dry_run: bool,
     #[arg(
@@ -341,6 +350,9 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
         && !matches!(
             &cli.command,
             Command::Status
+                | Command::Updates {
+                    command: updates::Action::Status
+                }
                 | Command::Schedule {
                     command: None | Some(schedule::Action::List)
                 }
@@ -353,7 +365,7 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
         )
     {
         return Err(Error::invalid(
-            "--json is available for status, schedule list, docker stacks, and modules list",
+            "--json is available for status, updates status, schedule list, docker stacks, and modules list",
         ));
     }
 
@@ -431,7 +443,26 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
             }
             return Ok(Outcome::Completed);
         }
+        Command::Updates {
+            command: updates::Action::Status,
+        } => {
+            let status = updates::status(&ctx);
+            if cli.json {
+                print_json(&status)?
+            } else {
+                view.updates(&status, true);
+                view.send();
+            }
+            return Ok(Outcome::Completed);
+        }
+        Command::Updates { command } => updates::command(&ctx, command)?,
         Command::Run(run) => {
+            if run.category.is_some() && run.step != Step::Updates {
+                return Err(Error::invalid("--category requires foreman run updates"));
+            }
+            if run.step == Step::Updates && run.reboot_now {
+                return Err(Error::invalid("Update jobs never initiate reboots"));
+            }
             if run.stack.is_some() && run.step != Step::Compose {
                 return Err(Error::invalid("--stack requires foreman run compose"));
             }
@@ -442,7 +473,7 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
             cycle::run(
                 &ctx,
                 run.step,
-                run.stack.as_deref(),
+                run.stack.as_deref().or(run.category.as_deref()),
                 options,
                 None,
                 config.reboot.mode,
@@ -590,6 +621,15 @@ fn scheduled(ctx: &Context<'_>, name: String) -> AppResult<Report> {
         };
         systemd::require(ctx)?;
         let current = schedule::load(ctx, &attempt.name)?;
+        if (attempt.name == updates::NAME
+            && updates::enrolled(ctx)?
+            && current.run != Step::Updates)
+            || (current.run == Step::Updates && attempt.name != updates::NAME)
+        {
+            return Err(Error::blocked(
+                "Managed update schedule changed. Review foreman updates status",
+            ));
+        }
         if !current.enabled
             || current.generation != job.generation
             || current.run != job.run
@@ -617,6 +657,9 @@ fn scheduled(ctx: &Context<'_>, name: String) -> AppResult<Report> {
     {
         attempt.result = Some(report.clone());
         schedule::save_attempt(ctx, &attempt)?;
+    }
+    if job.run == Step::Updates {
+        updates::monitor(ctx);
     }
     if job.run != Step::Cycle
         && let Err(error) = notify::scheduled_step(ctx, report.outcome, &attempt.name)
@@ -679,6 +722,7 @@ struct Status {
     last_steps: BTreeMap<String, Report>,
     providers: Vec<providers::ModuleStatus>,
     schedules: Vec<schedule::Entry>,
+    updates: updates::Status,
     docker: Option<docker::StackList>,
     notifications: notify::State,
     legacy_units: Vec<String>,
@@ -698,6 +742,7 @@ fn status(ctx: &Context<'_>) -> AppResult<Status> {
         last_steps: cycle::last_steps(ctx)?,
         providers: providers::list(ctx),
         schedules: schedule::list(ctx)?,
+        updates: updates::status(ctx),
         docker: if ctx.module_enabled("docker") {
             Some(docker::list(ctx)?)
         } else {
@@ -738,6 +783,7 @@ fn print_json(data: &impl Serialize) -> AppResult<()> {
 
 fn write_schemas(directory: &Path) -> AppResult<()> {
     for (file, schema) in [
+        ("updates-v1.json", schemars::schema_for!(updates::Status)),
         ("status-v1.json", schemars::schema_for!(Status)),
         (
             "schedule-list-v1.json",

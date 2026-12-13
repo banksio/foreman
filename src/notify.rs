@@ -21,6 +21,10 @@ pub(crate) enum Kind {
     MigrationCompleted,
     MigrationFailed,
     MigrationRolledBack,
+    UpdatesDrift,
+    UpdatesOverdue,
+    UpdatesFailed,
+    UpdatesRecovered,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -56,6 +60,8 @@ pub struct State {
     schema_version: u32,
     reboot_observed_at: Option<DateTime<Utc>>,
     stale_queued: bool,
+    #[serde(default)]
+    update_alerts: [bool; 3],
     events: Vec<Event>,
 }
 
@@ -65,6 +71,7 @@ impl Default for State {
             schema_version: 1,
             reboot_observed_at: None,
             stale_queued: false,
+            update_alerts: [false; 3],
             events: vec![],
         }
     }
@@ -149,6 +156,7 @@ fn contains_rollback(value: &serde_json::Value) -> bool {
 }
 
 pub fn tick(ctx: &Context<'_>) -> AppResult<()> {
+    crate::updates::monitor(ctx);
     update(ctx, |_| {})
 }
 
@@ -290,5 +298,30 @@ pub(crate) fn stack(ctx: &Context, id: &str, kind: Kind) -> AppResult<()> {
         let mut event = Event::new(kind, None, None);
         event.stack_id = Some(id.into());
         state.events.push(event)
+    })
+}
+pub fn updates(ctx: &Context, flags: [bool; 3]) -> AppResult<()> {
+    update(ctx, |s| {
+        for (index, kind) in [
+            Kind::UpdatesDrift,
+            Kind::UpdatesOverdue,
+            Kind::UpdatesFailed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if flags[index] && !s.update_alerts[index] {
+                s.events
+                    .push(Event::new(kind, None, Some(crate::updates::NAME.into())))
+            }
+        }
+        if flags == [false; 3] && flags != s.update_alerts {
+            s.events.push(Event::new(
+                Kind::UpdatesRecovered,
+                None,
+                Some(crate::updates::NAME.into()),
+            ))
+        }
+        s.update_alerts = flags;
     })
 }

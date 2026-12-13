@@ -68,7 +68,7 @@ Resolve pending maintenance or Docker rollback work before switching.
 
 ```bash
 sudo apt-get install -y ca-certificates curl openssl jq netcat-openbsd
-curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.4.0/install.sh | bash -s -- --migrate-deb
+curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.5.0/install.sh | bash -s -- --migrate-deb
 hash -r
 foreman self update --check
 ```

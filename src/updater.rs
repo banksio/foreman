@@ -393,11 +393,13 @@ fn check_migration_version(previous: &str, next: &str) -> AppResult<()> {
     }
 }
 
-fn remove_debian_package() -> AppResult<()> {
-    let removal = process::run(
+fn remove_debian_package(ctx: &Context) -> AppResult<()> {
+    let keep = crate::updates::migrate_runner(ctx)?;
+    let removal = process::run_env(
         "/usr/bin/dpkg",
         &["--remove", "foreman"],
         Duration::from_secs(120),
+        &[("FOREMAN_KEEP_UPDATES", if keep { "1" } else { "0" })],
     )?;
     if !removal.success {
         return Err(Error::failed(format!(
@@ -713,7 +715,7 @@ pub fn install(ctx: &Context<'_>, bundle: &Path, migrate_deb: bool) -> AppResult
     if debian.is_some() {
         for schedule in schedule::list(ctx)?
             .into_iter()
-            .filter(|schedule| schedule.job.enabled)
+            .filter(|schedule| schedule.job.enabled && schedule.job.run != crate::Step::Updates)
         {
             migration_warnings.push(format!(
                 "Restore the saved schedule with sudo foreman schedule enable {}",
@@ -742,7 +744,7 @@ pub fn install(ctx: &Context<'_>, bundle: &Path, migrate_deb: bool) -> AppResult
         check_runnable(Path::new(EXECUTABLE), &installed.version)?;
         if let Some(previous) = &debian {
             check_migration_version(previous, &installed.version)?;
-            remove_debian_package()?;
+            remove_debian_package(ctx)?;
         }
         return finish_install(
             ctx,
@@ -788,7 +790,7 @@ pub fn install(ctx: &Context<'_>, bundle: &Path, migrate_deb: bool) -> AppResult
     // remains available if dpkg cannot complete removal.
     activate(ctx, &temp.path().join(&file), None, next)?;
     if debian.is_some() {
-        remove_debian_package()?;
+        remove_debian_package(ctx)?;
     }
     finish_install(ctx, &version, debian.is_some(), migration_warnings)
 }

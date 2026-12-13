@@ -3,6 +3,8 @@
 # Foreman
 
 Foreman runs local maintenance on Debian-family hosts. Preview package changes, schedule maintenance with systemd, coordinate required reboots, and enroll Docker Compose projects for image updates.
+Run `foreman updates status` to review [automatic updates](website/docs/updates.md) and choose whether to keep system scheduling or transfer it to Foreman.
+
 
 ## Quick start
 
@@ -10,7 +12,7 @@ On a supported 64-bit Debian-family host with Bash and administrative access:
 
 ```bash
 sudo apt-get install -y ca-certificates curl openssl jq netcat-openbsd
-curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.4.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.5.0/install.sh | bash
 foreman --version
 foreman status
 sudo foreman run --dry-run --no-reboot

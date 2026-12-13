@@ -2,6 +2,7 @@ use super::*;
 mod docker;
 mod report;
 mod status;
+mod updates;
 use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 fn time(at: DateTime<Utc>) -> String {

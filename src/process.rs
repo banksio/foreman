@@ -148,6 +148,7 @@ fn run_command(
         let start = Instant::now();
         let mut stop = None;
         let package_transaction = program.ends_with("dpkg")
+            || program.ends_with("unattended-upgrade")
             || (program.ends_with("apt-get")
                 && !args.iter().any(|arg| matches!(*arg, "-s" | "--simulate"))
                 && args.iter().any(|arg| {

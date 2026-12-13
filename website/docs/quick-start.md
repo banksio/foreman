@@ -12,7 +12,7 @@ Use a [supported 64-bit Debian-family host](./compatibility.md) with administrat
 ```bash
 sudo apt-get update
 sudo apt-get install -y ca-certificates curl openssl jq netcat-openbsd
-curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.4.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.5.0/install.sh | bash
 ```
 
 The installer verifies the signed release and puts Foreman in `/usr/local/bin` with a root-owned receipt. The installer can also be downloaded and reviewed before running `bash install.sh`.

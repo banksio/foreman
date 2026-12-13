@@ -30,7 +30,7 @@ const MODULES: &[Module] = &[
     },
     Module {
         id: "debian",
-        phases: &[Step::Preflight, Step::Upgrade, Step::Kernels],
+        phases: &[Step::Preflight, Step::Upgrade, Step::Updates, Step::Kernels],
         requires: &["linux"],
         command_group: None,
         resource: Some("host-packages"),
@@ -154,6 +154,7 @@ pub fn change(ctx: &Context<'_>, id: &str, enabled: bool) -> AppResult<Report> {
         )));
     }
     if !enabled {
+        crate::updates::guard_module(ctx, id)?;
         let dependencies: Vec<_> = MODULES
             .iter()
             .filter(|module| module.requires.contains(&id) && active(ctx, module.id))
@@ -272,6 +273,7 @@ fn provider(step: Step) -> Option<Builtin> {
 
 pub fn check_step(ctx: &Context<'_>, step: Step) -> AppResult<()> {
     let required = match step {
+        Step::Updates => return crate::updates::available(ctx),
         Step::Cycle => "debian",
         Step::Reboot => "systemd",
         _ => provider(step)

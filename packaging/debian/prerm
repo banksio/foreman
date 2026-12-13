@@ -7,8 +7,20 @@ owned() {
 
 case "$1" in
     remove|deconfigure)
+        keep_updates=0
+        if [ -f /var/lib/foreman/updates-v1.json ]; then
+            if [ "${FOREMAN_KEEP_UPDATES:-0}" = 1 ] && [ -x /usr/local/bin/foreman ] &&
+                grep -qx 'ExecStart=/usr/local/bin/foreman __scheduled automatic-updates' /etc/systemd/system/foreman-job-automatic-updates.service; then
+                keep_updates=1
+            else
+                /usr/bin/foreman updates restore --confirm
+            fi
+        fi
         if [ -d /run/systemd/system ]; then
             for path in /etc/systemd/system/foreman-job-*.timer /etc/systemd/system/foreman-window.timer; do
+                if [ "$keep_updates" = 1 ]; then
+                    case "${path##*/}" in foreman-job-automatic-updates.timer|foreman-job-automatic-updates.service) continue ;; esac
+                fi
                 if owned "$path"; then
                     systemctl disable --now "${path##*/}"
                 fi
@@ -23,12 +35,18 @@ case "$1" in
                 systemctl stop foreman-resume.service
             fi
             for path in /etc/systemd/system/foreman-job-*.service; do
+                if [ "$keep_updates" = 1 ]; then
+                    case "${path##*/}" in foreman-job-automatic-updates.timer|foreman-job-automatic-updates.service) continue ;; esac
+                fi
                 if owned "$path"; then
                     systemctl stop "${path##*/}"
                 fi
             done
         fi
         for path in /etc/systemd/system/foreman-job-*.timer /etc/systemd/system/foreman-job-*.service /etc/systemd/system/foreman-window.timer; do
+            if [ "$keep_updates" = 1 ]; then
+                case "${path##*/}" in foreman-job-automatic-updates.timer|foreman-job-automatic-updates.service) continue ;; esac
+            fi
             if owned "$path"; then
                 unit=${path##*/}
                 link=/etc/systemd/system/timers.target.wants/$unit

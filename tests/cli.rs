@@ -26,6 +26,7 @@ fn help_respects_streams_and_width() {
     for args in [
         &["run", "--help"][..],
         &["schedule", "add", "--help"],
+        &["updates", "migrate", "--help"],
         &["docker", "stacks", "--help"],
         &["docker", "stack", "enroll", "--help"],
     ] {
@@ -87,5 +88,40 @@ fn migration_and_filter_flags_are_unambiguous() {
         "--harden",
     ] {
         assert!(text.contains(flag));
+    }
+}
+
+#[test]
+fn updates_status_and_exclusive_flags() {
+    let status = cli()
+        .args(["updates", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let data: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(data["schema_version"], 1);
+    assert!(data["categories"].is_array());
+    for args in [
+        &[
+            "updates",
+            "migrate",
+            "--apply",
+            "/root/plan",
+            "--policy",
+            "full",
+        ][..],
+        &[
+            "updates",
+            "migrate",
+            "--save-plan",
+            "/root/plan",
+            "--dry-run",
+        ],
+        &["updates", "migrate", "--json"],
+        &["run", "updates", "--reboot-now", "--dry-run"],
+        &["run", "upgrade", "--category", "packages", "--dry-run"],
+    ] {
+        let result = cli().args(args).output().unwrap();
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
     }
 }

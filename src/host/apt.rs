@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+pub(crate) mod automation;
 use super::{BOOT, MIB, enforce_space, filesystem, record_kernel_upgrade};
 
 const APT_ENV: &[(&str, &str)] = &[
@@ -271,7 +272,7 @@ fn has_insecure_source_options(text: &str, deb822: bool) -> bool {
     active_insecure(&fields)
 }
 
-fn refresh(progress: bool) -> AppResult<()> {
+fn refresh(progress: bool, scheduled: bool) -> AppResult<()> {
     let mut args = LOCK_WAIT.to_vec();
     args.extend_from_slice(UPDATE);
     for retry in 0..=2 {
@@ -286,9 +287,12 @@ fn refresh(progress: bool) -> AppResult<()> {
                 thread::sleep(Duration::from_secs(5));
                 continue;
             }
-            return Err(Error::blocked(
-                "The APT indexes are locked by another package manager",
-            ));
+            let message = "The APT indexes are locked by another package manager";
+            return Err(if scheduled {
+                Error::busy(message)
+            } else {
+                Error::blocked(message)
+            });
         }
         if let Some(detail) = result.stderr.lines().find(|line| {
             (line.contains(" changed its ") && line.contains(" from "))
@@ -770,6 +774,10 @@ fn space(ctx: &Context<'_>, required: Estimate) -> AppResult<()> {
 }
 
 pub fn upgrade(ctx: &Context<'_>) -> AppResult<Report> {
+    upgrade_with_retry(ctx, false)
+}
+
+fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
     if !ctx.host.is_debian() {
         return Err(Error::blocked("No host package provider is active"));
     }
@@ -785,7 +793,7 @@ pub fn upgrade(ctx: &Context<'_>) -> AppResult<Report> {
         recover()?;
     }
     if !ctx.dry_run {
-        refresh(ctx.progress)?;
+        refresh(ctx.progress, scheduled)?;
     }
     let mut warnings = Vec::new();
     if dirty {

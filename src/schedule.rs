@@ -90,9 +90,11 @@ pub enum Action {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Job {
+    #[serde(default)]
+    pub random_delay_sec: u32,
     pub schema_version: u32,
     pub generation: String,
     pub calendar: String,
@@ -252,6 +254,23 @@ pub fn command(ctx: &Context<'_>, action: Action) -> AppResult<Report> {
     store::check_protected_parent(&ctx.paths.config_dir.join("schedules"))?;
     store::check_protected_parent(&ctx.paths.units)?;
     let old = read_job(&path)?;
+    if old.as_ref().is_some_and(|(_, j)| j.run == Step::Updates)
+        || (name == crate::updates::NAME && crate::updates::enrolled(ctx)?)
+        || matches!(
+            action,
+            Action::Add {
+                run: Step::Updates,
+                ..
+            } | Action::Edit {
+                run: Some(Step::Updates),
+                ..
+            }
+        )
+    {
+        return Err(Error::blocked(
+            "Use foreman updates migrate or foreman updates restore for managed update schedules",
+        ));
+    }
     if matches!(&action, Action::Add { .. }) == old.is_some() {
         return Err(Error::invalid(if old.is_some() {
             format!("Schedule {name} already exists")
@@ -267,6 +286,7 @@ pub fn command(ctx: &Context<'_>, action: Action) -> AppResult<Report> {
         (
             DocumentMut::new(),
             Job {
+                random_delay_sec: 0,
                 schema_version: 1,
                 generation: new_generation()?,
                 calendar: String::new(),
@@ -415,13 +435,13 @@ fn set(doc: &mut DocumentMut, key: &str, mut item: toml_edit::Item) {
     doc[key] = item;
 }
 
-fn new_generation() -> AppResult<String> {
+pub(crate) fn new_generation() -> AppResult<String> {
     // The kernel provides an independent UUID for each read.
     let id = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?;
     Ok(id.trim().to_owned())
 }
 
-fn calendar(expression: &str) -> AppResult<Vec<String>> {
+pub(crate) fn calendar(expression: &str) -> AppResult<Vec<String>> {
     if expression.is_empty()
         || expression.len() > 512
         || expression.contains(['%', '\\'])
@@ -449,7 +469,10 @@ fn calendar(expression: &str) -> AppResult<Vec<String>> {
         .lines()
         .filter_map(|line| {
             let (label, date) = line.trim().split_once(':')?;
-            (label == "Next elapse" || label.starts_with("Iter. #")).then(|| date.trim().to_owned())
+            (label == "Next elapse"
+                || label.starts_with("Iter. #")
+                || label.starts_with("Iteration #"))
+            .then(|| date.trim().to_owned())
         })
         .filter(|date| date != "never")
         .collect();
@@ -457,6 +480,37 @@ fn calendar(expression: &str) -> AppResult<Vec<String>> {
         return Err(Error::invalid("Calendar has no future occurrences"));
     }
     Ok(occurrences)
+}
+
+fn units(name: &str, job: &Job, runner: &str) -> (String, String) {
+    let service = unit_name(name, "service");
+    let retry = if job.run == Step::Updates {
+        "StartLimitIntervalSec=3h\nStartLimitBurst=4\n"
+    } else {
+        ""
+    };
+    let on_busy = if job.run == Step::Updates {
+        "RestartForceExitStatus=5\nRestartSec=30min\n"
+    } else {
+        ""
+    };
+    let delay = if job.random_delay_sec == 0 {
+        String::new()
+    } else {
+        format!("RandomizedDelaySec={}s\n", job.random_delay_sec)
+    };
+    let service_contents = format!(
+        "{}\n[Unit]\nDescription=Foreman maintenance ({name})\nWants=network-online.target\nAfter=network-online.target time-sync.target\n{retry}\n[Service]\nType=oneshot\nUMask=0022\nExecStart={} __scheduled {name}\nExecStopPost={} __reconcile {name}\nTimeoutStartSec=6h\nTimeoutStopSec=3min\nKillMode=mixed\nSuccessExitStatus=3 4 5\n{on_busy}",
+        systemd::MANAGED,
+        runner,
+        runner,
+    );
+    let timer_contents = format!(
+        "{}\n[Unit]\nDescription=Foreman schedule ({name})\n\n[Timer]\nOnCalendar={}\nPersistent=true\nAccuracySec=1s\n{delay}Unit={service}\n\n[Install]\nWantedBy=timers.target\n",
+        systemd::MANAGED,
+        job.calendar,
+    );
+    (service_contents, timer_contents)
 }
 
 fn replace(
@@ -482,17 +536,7 @@ fn replace(
     }
     let change = (|| -> AppResult<()> {
         if let Some((doc, job)) = next {
-            let service_contents = format!(
-                "{}\n[Unit]\nDescription=Foreman maintenance ({name})\nWants=network-online.target\nAfter=network-online.target time-sync.target\n\n[Service]\nType=oneshot\nUMask=0022\nExecStart={} __scheduled {name}\nExecStopPost={} __reconcile {name}\nTimeoutStartSec=6h\nTimeoutStopSec=3min\nKillMode=mixed\nSuccessExitStatus=3 4 5\n",
-                systemd::MANAGED,
-                systemd::runner(),
-                systemd::runner(),
-            );
-            let timer_contents = format!(
-                "{}\n[Unit]\nDescription=Foreman schedule ({name})\n\n[Timer]\nOnCalendar={}\nPersistent=true\nAccuracySec=1s\nUnit={service}\n\n[Install]\nWantedBy=timers.target\n",
-                systemd::MANAGED,
-                job.calendar,
-            );
+            let (service_contents, timer_contents) = units(name, job, systemd::runner());
             store::atomic_write(&service_path, service_contents.as_bytes(), 0o644)?;
             store::atomic_write(&timer_path, timer_contents.as_bytes(), 0o644)?;
             systemd::checked(&["daemon-reload"])?;
@@ -594,6 +638,125 @@ pub fn timezone() -> String {
     Local::now().format("%Z").to_string()
 }
 
+// A migration owns this exact job generation. Never adopt a pre-existing job
+// or remove files changed outside Foreman, even after an interrupted handover.
+pub(crate) fn check_update_files(
+    ctx: &Context,
+    expected: Option<&Job>,
+    allow_missing: bool,
+) -> AppResult<()> {
+    use crate::updates::NAME;
+    let conflict = || {
+        Error::blocked(
+            "The automatic-updates schedule or its units conflict with the migration record",
+        )
+    };
+    let path = config_path(ctx, NAME);
+    store::check_protected_parent(&ctx.paths.config_dir.join("schedules"))?;
+    store::check_protected_parent(&ctx.paths.units)?;
+    if let Some((_, job)) = read_job(&path)? {
+        if Some(&job) != expected {
+            return Err(conflict());
+        }
+    } else if !allow_missing {
+        return Err(conflict());
+    }
+    for ext in ["timer", "service"] {
+        let path = ctx.paths.units.join(unit_name(NAME, ext));
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {
+                store::trusted_file(&path)?;
+                let text = store::read(&path)?.ok_or_else(conflict)?;
+                let job = expected.ok_or_else(conflict)?;
+                if ![systemd::RUNNER, crate::updater::EXECUTABLE]
+                    .iter()
+                    .any(|runner| {
+                        let (s, t) = units(NAME, job, runner);
+                        if ext == "service" {
+                            text == s
+                        } else {
+                            text == t
+                        }
+                    })
+                {
+                    return Err(conflict());
+                }
+            }
+            Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return Err(conflict()),
+        }
+    }
+    Ok(())
+}
+pub(crate) fn set_updates(ctx: &Context, job: &Job, install: bool) -> AppResult<()> {
+    use crate::updates::NAME;
+    check_update_files(ctx, (!install).then_some(job), true)?;
+    let path = config_path(ctx, NAME);
+    let old = read_job(&path)?;
+    let doc = toml::to_string(job)
+        .map_err(|_| Error::failed("Cannot encode updates schedule"))?
+        .parse()
+        .map_err(|_| Error::failed("Cannot build updates schedule"))?;
+    replace(
+        ctx,
+        NAME,
+        &path,
+        install.then_some((&doc, job)),
+        old.as_ref(),
+    )
+}
+
+pub(crate) fn verify_updates(ctx: &Context, job: &Job) -> AppResult<Entry> {
+    use crate::updates::NAME;
+    check_update_files(ctx, Some(job), false)?;
+    let timer = unit_name(NAME, "timer");
+    for check in ["is-enabled", "is-active"] {
+        if !systemd::systemctl(&[check, "--quiet", &timer])?.success {
+            return Err(Error::blocked(
+                "Automatic updates timer is disabled or inactive",
+            ));
+        }
+    }
+    for ext in ["timer", "service"] {
+        let name = unit_name(NAME, ext);
+        let props = systemd::systemctl(&[
+            "show",
+            "-p",
+            "FragmentPath",
+            "-p",
+            "DropInPaths",
+            "-p",
+            "NeedDaemonReload",
+            &name,
+        ])?;
+        if !props.success
+            || !props
+                .stdout
+                .lines()
+                .any(|l| l == format!("FragmentPath={}", ctx.paths.units.join(&name).display()))
+            || props.stdout.lines().any(|l| {
+                l == "NeedDaemonReload=yes" || l.starts_with("DropInPaths=") && l != "DropInPaths="
+            })
+        {
+            return Err(Error::blocked(
+                "Unexpected systemd override or pending reload for automatic updates",
+            ));
+        }
+    }
+    entry(ctx, NAME)
+}
+
+pub(crate) fn migrate_runner(ctx: &Context, job: &Job) -> AppResult<()> {
+    use crate::updates::NAME;
+    check_update_files(ctx, Some(job), false)?;
+    let path = ctx.paths.units.join(unit_name(NAME, "service"));
+    let (service, _) = units(NAME, job, crate::updater::EXECUTABLE);
+    store::atomic_write(&path, service.as_bytes(), 0o644)?;
+    systemd::checked(&["daemon-reload"])?;
+    verify_updates(ctx, job)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,5 +774,27 @@ mod tests {
         let mut doc: DocumentMut = "# existing\nenabled = true # inline\n".parse().unwrap();
         set(&mut doc, "enabled", value(false));
         assert_eq!(doc.to_string(), "# existing\nenabled = false # inline\n");
+    }
+
+    #[test]
+    fn only_update_jobs_retry_busy_exits() {
+        let mut job = Job {
+            schema_version: 1,
+            enabled: true,
+            generation: "fixture".into(),
+            calendar: "*-*-* 06:00:00".into(),
+            random_delay_sec: 3600,
+            run: Step::Updates,
+            reboot: JobReboot::Never,
+        };
+        let (service, timer) = units(crate::updates::NAME, &job, "/usr/bin/foreman");
+        assert!(timer.contains("RandomizedDelaySec=3600s"));
+        assert!(service.contains("StartLimitBurst=4"));
+        assert!(service.contains("RestartForceExitStatus=5"));
+        job.run = Step::Cycle;
+        job.random_delay_sec = 0;
+        let (service, timer) = units("ordinary", &job, "/usr/bin/foreman");
+        assert!(!timer.contains("RandomizedDelaySec"));
+        assert!(!service.contains("RestartForceExitStatus"));
     }
 }
