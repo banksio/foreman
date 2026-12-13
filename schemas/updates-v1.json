@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Status",
+  "type": "object",
+  "properties": {
+    "categories": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Category"
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "schema_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "schema_version",
+    "categories",
+    "issues"
+  ],
+  "$defs": {
+    "Attempt": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "string"
+        },
+        "invocation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Report"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "generation",
+        "started"
+      ]
+    },
+    "Category": {
+      "type": "object",
+      "properties": {
+        "acknowledged": {
+          "type": "boolean"
+        },
+        "calendar": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "category": {
+          "type": "string"
+        },
+        "drift": {
+          "type": "boolean"
+        },
+        "last_attempt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Attempt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_success": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "manager": {
+          "type": "string"
+        },
+        "native": {
+          "$ref": "#/$defs/Native"
+        },
+        "next_run": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overdue": {
+          "type": "boolean"
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Policy"
+          }
+        },
+        "policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Policy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "category",
+        "provider",
+        "policies",
+        "native",
+        "manager",
+        "overdue",
+        "drift",
+        "acknowledged"
+      ]
+    },
+    "Native": {
+      "type": "object",
+      "properties": {
+        "blocker": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "engine": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "interval": {
+          "type": "string"
+        },
+        "owned": {
+          "type": "boolean"
+        },
+        "reboot": {
+          "type": "boolean"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "running": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "engine",
+        "enabled",
+        "installed",
+        "running",
+        "interval",
+        "rules",
+        "reboot",
+        "owned"
+      ]
+    },
+    "Outcome": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "unchanged",
+        "skipped",
+        "blocked",
+        "failed",
+        "invalid",
+        "waiting",
+        "busy"
+      ]
+    },
+    "Policy": {
+      "type": "string",
+      "enum": [
+        "standard",
+        "full"
+      ]
+    },
+    "Report": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "details": true,
+        "outcome": {
+          "$ref": "#/$defs/Outcome"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "outcome",
+        "summary",
+        "warnings",
+        "details",
+        "at"
+      ]
+    }
+  }
+}

@@ -74,16 +74,25 @@
       ]
     },
     "Step": {
-      "type": "string",
-      "enum": [
-        "cycle",
-        "preflight",
-        "upgrade",
-        "reboot",
-        "kernels",
-        "workloads",
-        "compose",
-        "disk"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "cycle",
+            "preflight",
+            "upgrade",
+            "reboot",
+            "kernels",
+            "workloads",
+            "compose",
+            "disk"
+          ]
+        },
+        {
+          "description": "Run enrolled host update categories without rebooting.",
+          "type": "string",
+          "const": "updates"
+        }
       ]
     }
   }

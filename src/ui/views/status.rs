@@ -5,9 +5,10 @@ use crate::{
     schedule::{self, Entry},
 };
 
-const PHASES: [&str; 8] = [
+const PHASES: [&str; 9] = [
     "preflight",
     "upgrade",
+    "updates",
     "reboot",
     "verify",
     "kernels",
@@ -250,6 +251,7 @@ impl View {
         if !s.disk.warnings.is_empty() {
             alerts.push(format!("Storage warnings · {}", s.disk.warnings.len()))
         }
+        alerts.extend(s.updates.warnings());
         for e in &s.schedules {
             let (label, tone) = attempt(e);
             if matches!(tone, Bad | Caution) {
@@ -344,6 +346,9 @@ impl View {
         if let Some(r) = s.last_steps.get("disk") {
             self.consumers(&r.details, Some(r.at))
         }
+        if !s.updates.categories.is_empty() {
+            self.updates(&s.updates, self.term.verbose);
+        }
         if self.term.verbose {
             self.schedules(&s.schedules)
         } else {
@@ -394,6 +399,10 @@ impl View {
                 Kind::MigrationCompleted => "Migration completed",
                 Kind::MigrationFailed => "Migration failed",
                 Kind::MigrationRolledBack => "Migration rolled back",
+                Kind::UpdatesDrift => "Update settings changed",
+                Kind::UpdatesOverdue => "Updates overdue",
+                Kind::UpdatesFailed => "Update job failed",
+                Kind::UpdatesRecovered => "Updates recovered",
             };
             let (state, tone) = if event.delivered {
                 ("Delivered", Good)

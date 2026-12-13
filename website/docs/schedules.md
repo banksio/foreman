@@ -42,3 +42,5 @@ journalctl -u foreman-resume.service
 ```
 
 The list includes the schedule action, calendar, enabled state and available outcome information. For troubleshooting missed triggers, inspect the generated timer as well as the service journal.
+
+For the reserved automatic-updates job, use [the restoration workflow](./updates.md#check-and-recover) to return scheduling to the system.

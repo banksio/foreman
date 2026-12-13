@@ -5,7 +5,7 @@ export default {
     {
       type: 'category',
       label: 'Daily operations',
-      items: ['maintenance', 'schedules', 'notifications'],
+      items: ['maintenance', 'updates', 'schedules', 'notifications'],
     },
     'docker',
     'migration',
