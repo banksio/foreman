@@ -295,16 +295,7 @@ impl AptProgress<'_> {
             return;
         }
         self.last = Some((stage, percent));
-        let mut stderr = io::stderr().lock();
-        let filled = usize::from(percent / 5);
-        let _ = write!(
-            stderr,
-            "\r{} {stage:<11} [{}{}] {percent:>3}%",
-            self.label,
-            "#".repeat(filled),
-            "-".repeat(20 - filled)
-        );
-        let _ = stderr.flush();
+        crate::ui::progress::apt(self.label, stage, percent);
     }
 }
 

@@ -42,3 +42,22 @@
 .theme-doc-markdown > p:first-of-type {
   font-size: 1.12rem;
 }
+
+:where(a, button, [tabindex]):focus-visible {
+  outline: 3px solid var(--ifm-color-primary);
+  outline-offset: 3px;
+}
+.theme-doc-markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.theme-doc-markdown pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+@media (max-width: 600px) {
+  .theme-doc-markdown table { font-size: .9rem; }
+  .theme-doc-markdown :is(th, td) { padding: .55rem .7rem; }
+  .theme-doc-markdown h1 { overflow-wrap: anywhere; }
+}

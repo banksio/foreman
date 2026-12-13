@@ -91,17 +91,26 @@ pub fn read(ctx: &Context<'_>) -> AppResult<Option<Cycle>> {
 }
 
 impl Cycle {
-    pub fn line(&self) -> String {
-        let progress = match self.outcome {
-            Some(outcome) => outcome.label(),
-            None if self.in_flight => "phase started",
-            None => "pending",
-        };
-        format!(
-            "Cycle     {progress}  {}  {}",
-            self.phase.name(),
-            self.started
-        )
+    pub fn phase_name(&self) -> &'static str {
+        self.phase.name()
+    }
+    pub fn in_progress(&self) -> bool {
+        self.in_flight
+    }
+    pub fn finished(&self) -> Option<DateTime<Utc>> {
+        self.finished
+    }
+    pub fn started(&self) -> DateTime<Utc> {
+        self.started
+    }
+    pub fn outcome(&self) -> Option<Outcome> {
+        self.outcome
+    }
+    pub fn current_report(&self) -> Option<&Report> {
+        self.reports.get(self.phase.name())
+    }
+    pub fn reboot_mode(&self) -> RebootMode {
+        self.mode
     }
 }
 
@@ -241,7 +250,7 @@ fn finish(ctx: &Context<'_>, cycle: &mut Cycle, outcome: Outcome) -> AppResult<(
     }
 
     if let Err(error) = systemd::clear_window(ctx) {
-        crate::warn(&error.message);
+        ctx.err.warn(&error.message);
     }
     if let Some(attempt) = &mut cycle.schedule {
         attempt.result = Some(Report::new(outcome, "Maintenance cycle finished"));
@@ -252,7 +261,7 @@ fn finish(ctx: &Context<'_>, cycle: &mut Cycle, outcome: Outcome) -> AppResult<(
         outcome,
         cycle.schedule.as_ref().map(|attempt| attempt.name.as_str()),
     ) {
-        crate::warn(&format!("Notification state: {error}"));
+        ctx.err.warn(&format!("Notification state: {error}"));
     }
     Ok(())
 }
@@ -280,14 +289,22 @@ pub fn run(
     {
         systemd::require_legacy_resolution(ctx)?;
     }
+    crate::ui::run_header(
+        ctx,
+        step,
+        effective_mode(ctx, options, schedule_mode),
+        options.reboot_now,
+        false,
+    );
     let report = match step {
         Step::Upgrade => {
             let preflight = Report::from_result(providers::run(ctx, Step::Preflight, None));
-            crate::phase_result(ctx, Step::Preflight.name(), &preflight);
+
             record(ctx, Step::Preflight, &preflight)?;
             if preflight.outcome.exit() != 0 {
                 preflight
             } else {
+                crate::phase_result(ctx, Step::Preflight.name(), &preflight);
                 upgraded(ctx)?
             }
         }
@@ -302,14 +319,15 @@ pub fn run(
     if matches!(step, Step::Compose | Step::Workloads)
         && let Err(error) = notify::rollback(ctx, &report)
     {
-        crate::warn(&format!("Rollback notification state: {error}"));
+        ctx.err
+            .warn(&format!("Rollback notification state: {error}"));
     }
     record(ctx, step, &report)?;
     if !ctx.dry_run
         && step != Step::Disk
         && let Err(error) = notify::tick(ctx)
     {
-        crate::warn(&format!("Notification state: {error}"));
+        ctx.err.warn(&format!("Notification state: {error}"));
     }
     Ok(report)
 }
@@ -381,6 +399,7 @@ fn full(
         return Ok(Report::new(Outcome::Unchanged, "No cycle to resume"));
     }
     let fingerprint = ctx.config.fingerprint()?;
+    let continuing = prior.is_some();
     let mut cycle = match prior {
         Some(mut cycle) => {
             if cycle.configuration != fingerprint
@@ -430,6 +449,7 @@ fn full(
     if !ctx.dry_run {
         systemd::require_legacy_resolution(ctx)?;
     }
+    crate::ui::run_header(ctx, Step::Cycle, cycle.mode, options.reboot_now, continuing);
     cycle.resume_invocation_id = if resume_only {
         std::env::var("INVOCATION_ID").ok()
     } else {
@@ -472,11 +492,19 @@ fn full(
             Phase::Disk => Report::from_result(providers::run(ctx, Step::Disk, None)),
             Phase::Finished => unreachable!(),
         };
-        crate::phase_result(ctx, phase.name(), &report);
+        // A wait or reboot handoff is returned as the terminal report.
+        if report.outcome != Outcome::Waiting
+            && !(phase == Phase::Reboot
+                && cycle.phase == Phase::Verify
+                && report.outcome.exit() == 0)
+        {
+            crate::phase_result(ctx, phase.name(), &report);
+        }
         if phase == Phase::Workloads
             && let Err(error) = notify::rollback(ctx, &report)
         {
-            crate::warn(&format!("Rollback notification state: {error}"));
+            ctx.err
+                .warn(&format!("Rollback notification state: {error}"));
         }
         let step = match phase {
             Phase::Preflight => Some(Step::Preflight),
@@ -512,7 +540,7 @@ fn full(
         if waited {
             save(ctx, &cycle)?;
             if let Err(error) = notify::tick(ctx) {
-                crate::warn(&format!("Notification state: {error}"));
+                ctx.err.warn(&format!("Notification state: {error}"));
             }
             return Ok(report);
         }

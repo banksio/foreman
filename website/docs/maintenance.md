@@ -16,6 +16,20 @@ Preflight checks package tools, repository connectivity, clock state, and filesy
 
 Dry runs use existing local APT indexes and report changes that depend on a future index refresh, image pull, or reboot. They leave maintenance checkpoints and host settings untouched. Foreman checks repository reachability using direct TCP probes. A repository reachable only through an APT proxy may need a deployment-specific network policy before preflight can pass.
 
+### Read a preview
+
+```text
+Maintenance preview
+No changes will be applied
+Reboot policy    Disabled
+
+Preflight        Completed · Checks passed
+Upgrade          Planned · Would change 12 host packages
+Removals         0
+```
+
+A planned change describes what the current observations suggest. Read warnings even when the overall preview succeeds. Use `--verbose` to review individual package actions. Confirm the reboot policy before starting a live cycle.
+
 ## Individual operations
 
 ```bash

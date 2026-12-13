@@ -5,6 +5,36 @@ description: Enroll a trusted Compose project and review update eligibility and 
 
 Foreman discovers running Compose projects and compares them with saved enrollments. A project becomes eligible for updates after explicit enrollment and a successful safety check.
 
+## Find a stack ID
+
+Run `foreman docker stacks` with permission to read Docker. A compact terminal might show the following inventory.
+
+```text
+Docker Compose
+3 projects · 2 enrolled · 1 unenrolled
+
+STACK ID   ENROLLMENT  STATUS
+caddy      Enrolled    Eligible
+grafana    Enrolled    Paused
+paperless  Unenrolled  Discovered
+```
+
+Use the value under **STACK ID** for inspection. You can inspect an unenrolled project before making any changes.
+
+```bash
+foreman docker stack show paperless
+foreman docker stacks --unenrolled
+foreman docker stacks --enrolled
+foreman docker stacks --attention
+foreman docker stacks --no-truncate
+```
+
+Enrollment records your intent. Status reports the current checks. An enrolled project can be paused, excluded, stopped or blocked. A discovered project needs enrollment to receive updates. An external project has Compose inputs that Foreman cannot access on this host.
+
+Choose one filter at a time. The attention filter includes safety warnings, drift, database restrictions, identity or input problems, failed discovery for affected stacks, recovery and unsuccessful or uncertain last results. Ordinary unenrolled projects appear under `--unenrolled`. A discovery error means the inventory is incomplete.
+
+Use `show` for full paths, ordered inputs, services and the reason behind a status. When an enrollment command is available, check the files, project name, environment and profiles before using it. Never copy a shortened path containing an ellipsis into an enrollment command.
+
 ## Enroll a running project
 
 ```bash
