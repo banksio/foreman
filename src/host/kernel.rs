@@ -10,8 +10,12 @@ use std::{
 };
 
 static RELEASE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^([0-9]+(?:\.[0-9]+)+(?:[-+](?:rpt[0-9]*|deb[0-9]+(?:\.[0-9]+)*|bpo|[0-9]+))*)[-+]([a-zA-Z][a-zA-Z0-9.+-]*)$")
+    Regex::new(r"^([0-9]+(?:\.[0-9]+)+(?:[-+](?:rpt[0-9]*|(?:0\.)?deb[0-9]+(?:\.[0-9]+)*|bpo|[0-9]+))*)[-+]([a-zA-Z][a-zA-Z0-9.+-]*)$")
         .expect("valid kernel release expression")
+});
+static RELEASE_686: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([0-9]+(?:\.[0-9]+)+(?:[-+](?:rpt[0-9]*|(?:0\.)?deb[0-9]+(?:\.[0-9]+)*|bpo|[0-9]+))*)[-+](686(?:-pae)?)$")
+        .expect("valid 686 kernel release expression")
 });
 
 #[derive(Debug, Eq, PartialEq)]
@@ -23,7 +27,9 @@ struct Release<'a> {
 
 impl<'a> Release<'a> {
     fn parse(name: &'a str) -> Option<Self> {
-        let fields = RELEASE.captures(name)?;
+        let fields = RELEASE_686
+            .captures(name)
+            .or_else(|| RELEASE.captures(name))?;
         Some(Self {
             name,
             base: fields.get(1)?.as_str(),
@@ -40,8 +46,17 @@ fn newer<'a>(current: &'a str, installed: impl Iterator<Item = &'a str>) -> Opti
         .max_by(|left, right| apt::debian_version_cmp(left.base, right.base))
 }
 
+fn has_boot_vmlinuz() -> bool {
+    fs::read_dir("/boot").ok().is_some_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("vmlinuz-"))
+    })
+}
+
 pub(super) fn newest_bootable(running: &str) -> Option<String> {
     let modules = fs::read_dir("/lib/modules").ok()?;
+    let require_vmlinuz = has_boot_vmlinuz();
     let installed: Vec<_> = modules
         .flatten()
         .filter(|entry| {
@@ -49,6 +64,12 @@ pub(super) fn newest_bootable(running: &str) -> Option<String> {
             path.join("modules.builtin").is_file() || path.join("modules.dep").is_file()
         })
         .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|ver| {
+            !require_vmlinuz
+                || ver == running
+                || Path::new(&format!("/boot/vmlinuz-{ver}")).is_file()
+                || Path::new(&format!("/boot/vmlinuz-{ver}-unsigned")).is_file()
+        })
         .collect();
     newer(
         running,
@@ -82,8 +103,16 @@ fn inventory() -> AppResult<BTreeMap<String, bool>> {
 }
 
 fn installed_release(package: &str) -> Option<Release<'_>> {
-    let name = package.strip_prefix("linux-image-")?;
-    Release::parse(name.strip_suffix("-unsigned").unwrap_or(name))
+    let rest = package.strip_prefix("linux-image-")?;
+    let trimmed = rest
+        .strip_prefix("unsigned-")
+        .or_else(|| rest.strip_suffix("-unsigned"))
+        .unwrap_or(rest);
+    Release::parse(trimmed)
+}
+
+pub(super) fn image_release_name(package: &str) -> Option<&str> {
+    installed_release(package).map(|release| release.name)
 }
 
 pub(super) fn versioned_image(package: &str) -> bool {
@@ -110,6 +139,7 @@ fn removal_targets(
             possible.insert(format!("linux-{kind}-{}", release.name));
         }
         possible.insert(format!("linux-image-{}-unsigned", release.name));
+        possible.insert(format!("linux-image-unsigned-{}", release.name));
         if ubuntu {
             possible.insert(format!("linux-tools-{}", release.name));
         }
@@ -139,6 +169,7 @@ fn retained<'a>(
     running: &'a str,
     keep_previous: usize,
     ubuntu: bool,
+    protected: &[String],
 ) -> BTreeSet<&'a str> {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for release in releases {
@@ -155,12 +186,14 @@ fn retained<'a>(
                 .map(|release| release.name),
         );
     }
+    let pinned = |pkg: &str| packages.get(pkg) == Some(&true) || protected.iter().any(|p| p == pkg);
     for release in releases {
         let held_release = ["image", "headers", "modules", "modules-extra"]
             .iter()
-            .any(|kind| packages.get(&format!("linux-{kind}-{}", release.name)) == Some(&true))
-            || packages.get(&format!("linux-image-{}-unsigned", release.name)) == Some(&true)
-            || (ubuntu && packages.get(&format!("linux-tools-{}", release.name)) == Some(&true));
+            .any(|kind| pinned(&format!("linux-{kind}-{}", release.name)))
+            || pinned(&format!("linux-image-{}-unsigned", release.name))
+            || pinned(&format!("linux-image-unsigned-{}", release.name))
+            || (ubuntu && pinned(&format!("linux-tools-{}", release.name)));
         if held_release {
             kept.insert(release.name);
         }
@@ -214,6 +247,7 @@ pub fn kernels(ctx: &Context<'_>) -> AppResult<Report> {
         running,
         settings.keep_previous,
         ubuntu,
+        &ctx.config.apt.protected_packages,
     );
     let mut targets = removal_targets(&packages, &releases, &kept, ubuntu);
     targets.retain(|package| !ctx.config.apt.protected_packages.contains(package));
@@ -259,7 +293,7 @@ mod tests {
             .keys()
             .filter_map(|name| installed_release(name))
             .collect();
-        let kept = retained(&packages, &releases, running, 0, false);
+        let kept = retained(&packages, &releases, running, 0, false, &[]);
         assert!(kept.contains("6.12.40+rpt-rpi-2712"));
         assert!(kept.contains("6.12.41+rpt-rpi-v8"));
         assert_eq!(
@@ -278,6 +312,13 @@ mod tests {
             newer("6.1.0-3-arm64", releases.into_iter()).unwrap().name,
             "6.1.0-30-arm64"
         );
+        // Backports ABI and 686-pae flavours parse accurately.
+        let bpo = Release::parse("6.1.0-0.deb11.21-amd64").unwrap();
+        assert_eq!(bpo.base, "6.1.0-0.deb11.21");
+        assert_eq!(bpo.flavour, "amd64");
+        let pae = Release::parse("6.1.0-30-686-pae").unwrap();
+        assert_eq!(pae.base, "6.1.0-30");
+        assert_eq!(pae.flavour, "686-pae");
     }
 
     #[test]
@@ -314,7 +355,7 @@ mod tests {
             .keys()
             .filter_map(|name| installed_release(name))
             .collect();
-        let kept = retained(&packages, &releases, running, 0, true);
+        let kept = retained(&packages, &releases, running, 0, true, &[]);
         // 6.8.0-50-lowlatency is the latest of its flavour, so base 6.8.0-50 stays shared.
         assert!(kept.contains("6.8.0-50-lowlatency"));
         // 6.8.0-48-generic has a held linux-tools package, so the release is retained.
@@ -338,5 +379,25 @@ mod tests {
         let debian_targets = removal_targets(&packages, &releases, &kept, false);
         assert!(!debian_targets.iter().any(|p| p == "linux-headers-6.8.0-49"));
         assert!(!debian_targets.iter().any(|p| p.starts_with("linux-tools-")));
+
+        // Protecting one package in a release retains the entire release atomically.
+        let protected = vec!["linux-image-6.8.0-49-generic".to_owned()];
+        let kept_protected = retained(&packages, &releases, running, 0, true, &protected);
+        assert!(kept_protected.contains("6.8.0-49-generic"));
+        let targets_protected = removal_targets(&packages, &releases, &kept_protected, true);
+        assert!(!targets_protected.iter().any(|p| p.contains("6.8.0-49")));
+    }
+
+    #[test]
+    fn recognizes_both_debian_and_ubuntu_unsigned_kernel_images() {
+        assert_eq!(
+            image_release_name("linux-image-unsigned-6.8.0-51-generic"),
+            Some("6.8.0-51-generic")
+        );
+        assert_eq!(
+            image_release_name("linux-image-6.1.0-30-amd64-unsigned"),
+            Some("6.1.0-30-amd64")
+        );
+        assert_eq!(image_release_name("linux-image-generic"), None);
     }
 }

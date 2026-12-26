@@ -2,7 +2,7 @@
 use super::*;
 use chrono::{DateTime, Utc};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Policy {
     pub managed: bool,
@@ -125,6 +125,20 @@ pub(super) fn observe(policy: &Policy, containers: &[Container], unavailable: bo
 
 pub(super) fn policy(ctx: &Context, id: &str, args: super::PolicyArgs) -> AppResult<Report> {
     let mut e = get(ctx, id)?.ok_or_else(|| Error::invalid("Unknown enrolled stack ID"))?;
+    let no_flags = !args.auto_update
+        && !args.check_only
+        && args.watch.is_none()
+        && args.notify.is_none()
+        && !args.refresh_expected
+        && args.expect.is_empty()
+        && args.ignore.is_empty();
+    if no_flags {
+        return Ok(Report::new(
+            Outcome::Unchanged,
+            format!("No policy changes requested for {id}"),
+        ));
+    }
+    let original = e.policy.clone();
     if args.auto_update {
         e.policy.auto_update = true;
         e.apply_input_policy(ctx);
@@ -145,7 +159,34 @@ pub(super) fn policy(ctx: &Context, id: &str, args: super::PolicyArgs) -> AppRes
     if let Some(notify) = args.notify {
         e.policy.notify = notify;
     }
-    restore(&mut e.policy, update::load(ctx, id)?.last_health.as_ref());
+    let mut ignored = BTreeSet::new();
+    for name in args.ignore {
+        if !input::service_name(&name) {
+            return Err(Error::invalid("Invalid service name"));
+        }
+        ignored.insert(name);
+    }
+    let mut expected = BTreeMap::new();
+    for spec in args.expect {
+        let (s, n) = spec
+            .split_once('=')
+            .ok_or_else(|| Error::invalid("Use --expect SERVICE=COUNT"))?;
+        if !input::service_name(s) {
+            return Err(Error::invalid("Invalid service name"));
+        }
+        let count: usize = n
+            .parse()
+            .map_err(|_| Error::invalid("Invalid replica count"))?;
+        if ignored.contains(s) {
+            return Err(Error::invalid(format!(
+                "Cannot both --expect and --ignore service {s}"
+            )));
+        }
+        expected.insert(s.to_owned(), count);
+    }
+    if args.refresh_expected || !ignored.is_empty() || !expected.is_empty() {
+        restore(&mut e.policy, update::load(ctx, id)?.last_health.as_ref());
+    }
     if args.refresh_expected {
         let live = Engine::new(None)?.containers(Some(id), true, 25)?;
         if live.is_empty() || !e.matches(&live) {
@@ -156,27 +197,24 @@ pub(super) fn policy(ctx: &Context, id: &str, args: super::PolicyArgs) -> AppRes
         e.policy.expected = inventory(&live);
         e.policy.ignore.clear();
     }
-    for name in args.ignore {
-        if e.policy.expected.remove(&name).is_none() {
-            return Err(Error::invalid("Unknown expected service"));
-        }
+    for name in ignored {
+        e.policy.expected.remove(&name);
         e.policy.ignore.insert(name);
     }
-    for spec in args.expect {
-        let (s, n) = spec
-            .split_once('=')
-            .ok_or_else(|| Error::invalid("Use --expect SERVICE=COUNT"))?;
-        e.policy.ignore.remove(s);
-        e.policy.expected.insert(
-            s.into(),
-            n.parse()
-                .map_err(|_| Error::invalid("Invalid replica count"))?,
-        );
+    for (s, count) in expected {
+        e.policy.ignore.remove(&s);
+        e.policy.expected.insert(s, count);
     }
     if !e.policy.ignore.is_empty() && e.policy.expected.is_empty() {
         return Err(Error::invalid("Keep at least one expected service"));
     }
     e.policy.validate()?;
+    if e.policy == original {
+        return Ok(Report::new(
+            Outcome::Unchanged,
+            format!("Policy for {id} is already up to date"),
+        ));
+    }
     let path = enrollment_path(ctx, id);
     let mut doc = store::read(&path)?
         .ok_or_else(|| Error::failed("Missing enrollment"))?

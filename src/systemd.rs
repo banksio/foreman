@@ -60,14 +60,16 @@ pub fn require_legacy_resolution(ctx: &Context<'_>) -> AppResult<()> {
 
 pub fn legacy_units(ctx: &Context<'_>) -> Vec<String> {
     let mut legacy = Vec::new();
-    if ctx.paths.units.join(RESUME).exists() {
+    if std::fs::symlink_metadata(ctx.paths.units.join(RESUME)).is_ok() {
         legacy.push(RESUME.into());
     }
 
     let window = ctx.paths.units.join(WINDOW);
     if !is_managed(&window)
-        && (window.exists()
-            || systemctl(&["is-active", "--quiet", WINDOW]).is_ok_and(|output| output.success))
+        && (std::fs::symlink_metadata(&window).is_ok()
+            || (ctx.host.systemd
+                && systemctl(&["is-active", "--quiet", "--", WINDOW])
+                    .is_ok_and(|output| output.success)))
     {
         legacy.push(WINDOW.into());
     }
@@ -89,7 +91,7 @@ pub fn legacy_units(ctx: &Context<'_>) -> Vec<String> {
                     && (fields
                         .next()
                         .is_some_and(|state| state.starts_with("enabled"))
-                        || systemctl(&["is-active", "--quiet", unit])
+                        || systemctl(&["is-active", "--quiet", "--", unit])
                             .is_ok_and(|output| output.success))
                 {
                     legacy.push(unit.into());
@@ -182,6 +184,7 @@ pub struct Inhibitor {
 
 impl Inhibitor {
     fn spawn(program: &str, args: &[&str]) -> std::io::Result<Self> {
+        use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
         let mut child = Command::new(program)
             .args(args)
@@ -190,7 +193,8 @@ impl Inhibitor {
             .env("LC_ALL", "C")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
+            .process_group(0)
             .spawn()?;
         let stdin = child.stdin.take();
         Ok(Self { stdin, child })
@@ -211,17 +215,42 @@ impl Drop for Inhibitor {
                 _ => break,
             }
         }
-        let _ = self.child.kill();
+        let group = -(self.child.id() as libc::pid_t);
+        unsafe {
+            libc::kill(group, libc::SIGKILL);
+        }
         let _ = self.child.wait();
     }
 }
 
 pub fn inhibit(ctx: &Context<'_>) -> Option<Inhibitor> {
+    use std::io::Read;
     if ctx.dry_run || !ctx.module_enabled("systemd") || !process::available("systemd-inhibit") {
         return None;
     }
     match Inhibitor::spawn("systemd-inhibit", inhibit_args()) {
-        Ok(guard) => Some(guard),
+        Ok(mut guard) => {
+            std::thread::sleep(Duration::from_millis(30));
+            if let Ok(Some(status)) = guard.child.try_wait() {
+                let mut stderr = String::new();
+                if let Some(mut err) = guard.child.stderr.take() {
+                    let _ = err.read_to_string(&mut stderr);
+                }
+                let detail = stderr.lines().last().unwrap_or("").trim();
+                let reason = if detail.is_empty() {
+                    format!("exited with {status}")
+                } else {
+                    detail.to_owned()
+                };
+                ctx.err.warn(&format!(
+                    "Could not acquire systemd sleep inhibitor: {reason}"
+                ));
+                return None;
+            }
+            // Drop read end of stderr? Keeping it closed avoids blocking if child writes later.
+            let _ = guard.child.stderr.take();
+            Some(guard)
+        }
         Err(error) => {
             ctx.err.warn(&format!(
                 "Could not acquire systemd sleep inhibitor: {error}"

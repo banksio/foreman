@@ -12,8 +12,13 @@ case "$1" in
             if [ "${FOREMAN_KEEP_UPDATES:-0}" = 1 ] && [ -x /usr/local/bin/foreman ] &&
                 grep -qx 'ExecStart=/usr/local/bin/foreman __scheduled automatic-updates' /etc/systemd/system/foreman-job-automatic-updates.service; then
                 keep_updates=1
-            else
+            elif [ -d /run/systemd/system ]; then
                 /usr/bin/foreman updates restore --confirm
+            else
+                if owned /etc/apt/apt.conf.d/99zz-foreman-updates; then
+                    rm -f -- /etc/apt/apt.conf.d/99zz-foreman-updates
+                fi
+                rm -f -- /var/lib/foreman/updates-v1.json
             fi
         fi
         if [ -d /run/systemd/system ]; then
@@ -22,24 +27,24 @@ case "$1" in
                     case "${path##*/}" in foreman-job-automatic-updates.timer|foreman-job-automatic-updates.service) continue ;; esac
                 fi
                 if owned "$path"; then
-                    systemctl disable --now "${path##*/}"
+                    systemctl disable --now "${path##*/}" || true
                 fi
             done
             if systemctl is-enabled --quiet foreman-notify.timer; then
-                systemctl disable --now foreman-notify.timer
+                systemctl disable --now foreman-notify.timer || true
             else
-                systemctl stop foreman-notify.timer
+                systemctl stop foreman-notify.timer || true
             fi
-            systemctl stop foreman-notify.service
+            systemctl stop foreman-notify.service || true
             if [ ! -e /etc/systemd/system/foreman-resume.service ] && [ ! -L /etc/systemd/system/foreman-resume.service ]; then
-                systemctl stop foreman-resume.service
+                systemctl stop foreman-resume.service || true
             fi
             for path in /etc/systemd/system/foreman-job-*.service; do
                 if [ "$keep_updates" = 1 ]; then
                     case "${path##*/}" in foreman-job-automatic-updates.timer|foreman-job-automatic-updates.service) continue ;; esac
                 fi
                 if owned "$path"; then
-                    systemctl stop "${path##*/}"
+                    systemctl stop "${path##*/}" || true
                 fi
             done
         fi

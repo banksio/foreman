@@ -35,8 +35,14 @@ impl Walk {
             if ready == 0 {
                 continue;
             }
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
             let mut line = String::new();
-            if ready < 0 || io::stdin().read_line(&mut line)? == 0 {
+            if io::stdin().read_line(&mut line)? == 0 {
                 break;
             }
             return Ok(line.trim().into());

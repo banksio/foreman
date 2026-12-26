@@ -352,8 +352,12 @@ pub fn command(ctx: &Context<'_>, action: Action) -> AppResult<Report> {
         && original_job.reboot == job.reboot
         && original_job.enabled == job.enabled
         && systemd::is_managed(&ctx.paths.units.join(unit_name(name, "timer")))
-        && systemd::systemctl(&["is-enabled", "--quiet", &unit_name(name, "timer")])
+        && systemd::is_managed(&ctx.paths.units.join(unit_name(name, "service")))
+        && systemd::systemctl(&["is-enabled", "--quiet", "--", &unit_name(name, "timer")])
             .is_ok_and(|status| status.success == job.enabled)
+        && (!job.enabled
+            || systemd::systemctl(&["is-active", "--quiet", "--", &unit_name(name, "timer")])
+                .is_ok_and(|status| status.success))
     {
         return Ok(Report::new(
             Outcome::Unchanged,
@@ -529,12 +533,12 @@ fn replace(
     let old_timer = store::read(&timer_path)?;
     let old_service = store::read(&service_path)?;
 
-    if old_timer.is_some() {
-        systemd::checked(&["disable", "--now", &timer])?;
-        // The previous definition stays on disk if its stale firing stamp cannot be cleared.
-        systemd::checked(&["clean", "--what=state", &timer])?;
-    }
     let change = (|| -> AppResult<()> {
+        if old_timer.is_some() {
+            systemd::checked(&["disable", "--now", &timer])?;
+            // The previous definition stays on disk if its stale firing stamp cannot be cleared.
+            systemd::checked(&["clean", "--what=state", &timer])?;
+        }
         if let Some((doc, job)) = next {
             let (service_contents, timer_contents) = units(name, job, systemd::runner());
             store::atomic_write(&service_path, service_contents.as_bytes(), 0o644)?;
@@ -559,7 +563,7 @@ fn replace(
     if let Err(error) = change {
         let restore = (|| -> AppResult<()> {
             if timer_path.exists() {
-                systemd::checked(&["disable", "--now", &timer])?;
+                let _ = systemd::checked(&["disable", "--now", &timer]);
             }
             restore_file(&timer_path, old_timer.as_deref())?;
             restore_file(&service_path, old_service.as_deref())?;
@@ -623,7 +627,7 @@ pub fn reconcile(ctx: &Context<'_>, name: &str) -> AppResult<()> {
         previous.filter(|previous| previous.invocation_id == current.invocation_id)
     {
         current = previous;
-        if current.result.is_some() {
+        if current.result.is_some() || crate::cycle::scheduled_pending(ctx, &current)? {
             return Ok(());
         }
     }
@@ -688,6 +692,31 @@ pub(crate) fn check_update_files(
     }
     Ok(())
 }
+
+pub(crate) fn retire_updates(ctx: &Context) -> AppResult<()> {
+    use crate::updates::NAME;
+    let path = config_path(ctx, NAME);
+    let timer = unit_name(NAME, "timer");
+    let service = unit_name(NAME, "service");
+    let timer_path = ctx.paths.units.join(&timer);
+    let service_path = ctx.paths.units.join(&service);
+    store::check_protected_parent(&ctx.paths.config_dir.join("schedules"))?;
+    store::check_protected_parent(&ctx.paths.units)?;
+    systemd::check_owned(&timer_path)?;
+    systemd::check_owned(&service_path)?;
+    if ctx.host.systemd && timer_path.exists() {
+        let _ = systemd::checked(&["disable", "--now", &timer]);
+        let _ = systemd::checked(&["clean", "--what=state", &timer]);
+    }
+    store::remove(&timer_path)?;
+    store::remove(&service_path)?;
+    store::remove(&path)?;
+    if ctx.host.systemd {
+        systemd::checked(&["daemon-reload"])?;
+    }
+    Ok(())
+}
+
 pub(crate) fn set_updates(ctx: &Context, job: &Job, install: bool) -> AppResult<()> {
     use crate::updates::NAME;
     check_update_files(ctx, (!install).then_some(job), true)?;

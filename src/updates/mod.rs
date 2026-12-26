@@ -98,10 +98,18 @@ fn path(ctx: &Context) -> PathBuf {
 }
 fn record(ctx: &Context) -> AppResult<Option<Record>> {
     let file = path(ctx);
-    if file.try_exists()? {
+    if fs::symlink_metadata(&file).is_ok() {
         store::trusted_file(&file)?;
     }
-    store::read_json(&file)
+    let saved: Option<Record> = store::read_json(&file)?;
+    if saved.as_ref().is_some_and(|r| r.plan.version != 1) {
+        return Err(Error::invalid("Unsupported automatic updates state schema"));
+    }
+    Ok(saved)
+}
+pub fn validate_state(ctx: &Context) -> AppResult<()> {
+    let _ = record(ctx)?;
+    Ok(())
 }
 pub fn enrolled(ctx: &Context) -> AppResult<bool> {
     Ok(record(ctx)?.is_some())
@@ -236,7 +244,7 @@ pub fn status(ctx: &Context) -> Status {
                         .last_attempt
                         .as_ref()
                         .and_then(|a| a.result.as_ref())
-                        .is_some_and(|r| r.outcome.exit() != 0)
+                        .is_some_and(|r| r.outcome.exit() != 0 && r.outcome != Outcome::Busy)
                     {
                         s.issues.push("Last update job did not complete. Review foreman schedule show automatic-updates".into())
                     }
@@ -268,19 +276,33 @@ pub fn warnings(ctx: &Context) -> Vec<String> {
     status(ctx).issues
 }
 pub fn monitor(ctx: &Context) {
-    if ctx.dry_run || !ctx.module_enabled("webhook") || !path(ctx).exists() {
+    if ctx.dry_run || !ctx.module_enabled("webhook") {
+        return;
+    }
+    if fs::symlink_metadata(path(ctx)).is_err() {
+        if let Err(e) = notify::clear_updates(ctx) {
+            ctx.err.warn(&e.message);
+        }
         return;
     }
     let s = status(ctx);
     let drift = s.categories.iter().any(|r| r.drift) || s.categories.is_empty();
     let overdue = s.categories.iter().any(|r| r.overdue);
-    let failed = s.categories.iter().any(|r| {
-        r.last_attempt
-            .as_ref()
-            .and_then(|a| a.result.as_ref())
-            .is_some_and(|v| v.outcome.exit() != 0)
-    });
-    if let Err(e) = notify::updates(ctx, [drift, overdue, failed]) {
+    let in_progress = s
+        .categories
+        .iter()
+        .any(|r| r.last_attempt.as_ref().is_some_and(|a| a.result.is_none()));
+    let failed = if in_progress {
+        None
+    } else {
+        Some(s.categories.iter().any(|r| {
+            r.last_attempt
+                .as_ref()
+                .and_then(|a| a.result.as_ref())
+                .is_some_and(|v| v.outcome.exit() != 0 && v.outcome != Outcome::Busy)
+        }))
+    };
+    if let Err(e) = notify::updates(ctx, [Some(drift), Some(overdue), failed]) {
         ctx.err.warn(&e.message)
     }
 }

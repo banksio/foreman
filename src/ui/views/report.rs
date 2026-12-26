@@ -247,6 +247,7 @@ impl View {
         let summary = if d.get("stacks").is_some()
             && d.get("quadlets").is_none()
             && array(d, "stacks").len() == 1
+            && report.summary.starts_with("Reviewed ")
         {
             "Reviewed 1 enrolled Docker stack"
         } else if d.get("filesystems").is_some() {

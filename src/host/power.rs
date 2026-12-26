@@ -53,6 +53,10 @@ fn read_batteries(base: &Path) -> Vec<Battery> {
         if read_trimmed(&path.join("scope")).as_deref() == Some("Device") {
             continue;
         }
+        // Skip empty removable battery bays or detached slots reporting present=0.
+        if read_trimmed(&path.join("present")).as_deref() == Some("0") {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         let status = read_trimmed(&path.join("status")).unwrap_or_else(|| "Unknown".into());
         let capacity = read_capacity(&path);
