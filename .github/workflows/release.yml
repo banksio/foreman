@@ -1,6 +1,9 @@
 name: Release
 
 on:
+  pull_request:
+    types: [closed]
+    branches: [main]
   push:
     tags: ['v*']
   workflow_dispatch:
@@ -10,18 +13,94 @@ on:
         required: true
         type: string
 
-env:
-  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ inputs.tag || github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    if: >-
+      github.event_name != 'pull_request' || (
+        github.event.pull_request.merged == true &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (
+          startsWith(github.event.pull_request.head.ref, 'release/') ||
+          startsWith(github.event.pull_request.head.ref, 'hotfix/')
+        )
+      )
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag || steps.create.outputs.tag }}
+    steps:
+      - name: Resolve release tag
+        id: resolve
+        if: github.event_name != 'pull_request'
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Check release branch version
+        id: branch
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          version="${HEAD_REF#*/}"
+          if [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping automatic tagging for non-versioned branch: $HEAD_REF"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request' && steps.branch.outputs.tag != ''
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+
+      - name: Create annotated release tag
+        id: create
+        if: github.event_name == 'pull_request' && steps.branch.outputs.tag != ''
+        env:
+          VERSION: ${{ steps.branch.outputs.version }}
+          TAG: ${{ steps.branch.outputs.tag }}
+        run: |
+          cargo_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          [[ "$cargo_version" == "$VERSION" ]] || {
+            echo "::error::Cargo.toml version ($cargo_version) does not match release branch version ($VERSION)."
+            exit 1
+          }
+          grep -qE "^## ${VERSION//./\\.}\$" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md is missing a '## $VERSION' section."
+            exit 1
+          }
+          grep -qE "^[[:space:]]*tag=v${VERSION//./\\.}\$" install.sh || {
+            echo "::error::install.sh default tag does not match v$VERSION."
+            exit 1
+          }
+
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            [[ "$(git cat-file -t "refs/tags/$TAG")" == tag ]]
+            [[ "$(git rev-parse "refs/tags/$TAG^{}")" == "$(git rev-parse HEAD)" ]]
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "Foreman $VERSION" HEAD
+            git push origin "refs/tags/$TAG"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
   package:
+    needs: prepare
+    if: needs.prepare.outputs.tag != ''
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +112,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       ARCH: ${{ matrix.arch }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RUST_IMAGE: rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea
     steps:
       - name: Validate tag name
@@ -96,12 +176,18 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: package
-    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    needs: [prepare, package]
+    if: >-
+      needs.prepare.outputs.tag != '' && (
+        github.event_name == 'push' ||
+        github.event_name == 'pull_request' ||
+        github.ref == 'refs/heads/main'
+      )
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check whether the release is already published
