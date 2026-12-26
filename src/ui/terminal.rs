@@ -5,6 +5,7 @@ use std::os::fd::AsFd;
 pub fn width(stream: impl AsFd) -> usize {
     terminal_size::terminal_size_of(stream)
         .map(|(w, _)| usize::from(w.0))
+        .filter(|n| *n > 0)
         .or_else(|| {
             std::env::var("COLUMNS")
                 .ok()?
@@ -34,13 +35,13 @@ impl Terminal {
             verbose: cli.verbose,
         }
     }
-    pub fn error(color: Colors, json: bool) -> Self {
+    pub fn error(color: Colors, json: bool, verbose: bool) -> Self {
         let tty = io::stderr().is_terminal();
         Self {
             width: if tty { width(io::stderr()) } else { usize::MAX },
             color: !json && color.enabled(tty),
             full: true,
-            verbose: false,
+            verbose,
         }
     }
 }

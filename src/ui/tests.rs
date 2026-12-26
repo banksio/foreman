@@ -364,6 +364,7 @@ fn schedule_states_and_times_are_explicit() {
         fits(&v.text, width);
         assert!(v.text.contains("SCHEDULE NAME"));
         assert!(v.text.contains("Paused"));
+        assert!(v.text.contains("foreman schedule show daily"));
         if width >= 80 {
             assert!(v.text.contains("Unavailable"))
         }
@@ -416,5 +417,46 @@ fn failure_stderr_details_show_only_in_verbose_output() {
         verbose.report(ctx, Some("kernels"), &report);
         assert!(verbose.text.contains("Error output"));
         assert!(verbose.text.contains("Reading package lists..."));
+
+        let err = Terminal::error(crate::Colors::Never, false, true);
+        assert!(err.verbose);
+        let quiet_err = Terminal::error(crate::Colors::Never, false, false);
+        assert!(!quiet_err.verbose);
+    });
+}
+
+#[test]
+fn migration_pending_shows_rollback_guidance_and_narrow_tables_never_underflow() {
+    let mut stacks = list();
+    stacks.stacks[0].migration_pending = true;
+    stacks.stacks[0].recovery_pending = true;
+    stacks.stacks[0].eligibility = "migration_pending";
+    stacks.stacks[0].reason =
+        Some("Unfinished migration requires sudo foreman docker stack rollback caddy".into());
+
+    for width in [24, 32, 40, 80] {
+        let mut v = View::new(terminal(width));
+        v.stacks(terminal(width), &stacks, stacks.stacks.len());
+        assert!(v.text.contains("Migration pending"), "{}", v.text);
+    }
+
+    fixture(|ctx| {
+        let i = Inspection {
+            stack: stacks.stacks.remove(0),
+            profiles: vec![],
+            env_file: None,
+            trusted_inputs: vec![],
+            holds: vec![],
+            recovery: None,
+            discovery_error: None,
+        };
+        let mut v = View::new(ctx.out);
+        v.inspection(ctx, &i);
+        assert!(v.text.contains("Migration pending"), "{}", v.text);
+        assert!(
+            v.text.contains("sudo foreman docker stack rollback caddy"),
+            "{}",
+            v.text
+        );
     });
 }

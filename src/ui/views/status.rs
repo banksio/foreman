@@ -157,6 +157,14 @@ impl View {
             "Inspect a schedule with foreman schedule show <NAME>",
             Muted,
         );
+        let command = "foreman schedule show ";
+        let sample = entries
+            .iter()
+            .filter(|e| command.len() + e.name.len() <= self.term.width)
+            .min_by_key(|e| !matches!(attempt(e).1, Bad | Caution));
+        if let Some(sample) = sample {
+            self.exact(&format!("{command}{}", sample.name))
+        }
     }
 
     fn schedule_fields(&mut self, e: &Entry) {
@@ -386,6 +394,7 @@ impl View {
                 self.exact("foreman docker stacks");
             }
         } else if let Some(m) = s.providers.iter().find(|m| m.id == "docker") {
+            self.space();
             let (state, tone, reason) = module_state(ctx, m);
             self.field("Docker Compose", format!("{state} · {reason}"), tone);
         }

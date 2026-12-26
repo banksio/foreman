@@ -209,7 +209,10 @@ impl View {
         } else {
             words(report.outcome.label())
         };
-        let summary = if d.get("stacks").is_some() && array(d, "stacks").len() == 1 {
+        let summary = if d.get("stacks").is_some()
+            && array(d, "stacks").len() == 1
+            && report.summary.starts_with("Reviewed ")
+        {
             "Reviewed 1 enrolled Docker stack"
         } else if d.get("filesystems").is_some() {
             "Filesystem usage"
