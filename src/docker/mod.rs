@@ -477,8 +477,15 @@ fn eligibility(
     enrollment: Option<&Enrollment>,
     containers: &[Container],
     recovery: bool,
+    migration_pending: bool,
     discovery_error: Option<&str>,
 ) -> Eligibility {
+    if migration_pending {
+        return Eligibility::new(
+            "migration_pending",
+            format!("Unfinished migration requires sudo foreman docker stack rollback {id}"),
+        );
+    }
     let workdir = enrollment
         .map(|enrollment| enrollment.workdir.as_path())
         .or_else(|| containers.first().and_then(Container::workdir));
@@ -528,6 +535,9 @@ fn eligibility(
     if enrollment.policy.auto_update
         && let Err(error) = input::audit(enrollment)
     {
+        if !crate::is_root() && error.message.contains("Permission denied") {
+            return Eligibility::new("needs_root", "Use sudo to verify protected stack inputs");
+        }
         return Eligibility::new("untrusted_inputs", error.message);
     }
     if let Some(error) = discovery_error {
@@ -620,12 +630,14 @@ pub fn list(ctx: &Context) -> AppResult<StackList> {
         let enrollment = enrollments.get(id);
         let containers = projects.get(id).map(Vec::as_slice).unwrap_or_default();
         let state = update::load(ctx, id)?;
+        let migration_pending = pending.contains(id);
         let mut eligibility = eligibility(
             ctx,
             id,
             enrollment,
             containers,
-            state.recovery.is_some() || pending.contains(id),
+            state.recovery.is_some(),
+            migration_pending,
             discovery_error.as_deref(),
         );
         let mut warnings: Vec<_> = enrollment
@@ -642,7 +654,14 @@ pub fn list(ctx: &Context) -> AppResult<StackList> {
                     warnings.extend(warning);
                 }
                 Err(error) => {
-                    eligibility = Eligibility::new("config_drift", error.message);
+                    if !crate::is_root() && error.message.contains("Permission denied") {
+                        eligibility = Eligibility::new(
+                            "needs_root",
+                            "Use sudo to verify protected stack inputs or registry configuration",
+                        );
+                    } else {
+                        eligibility = Eligibility::new("config_drift", error.message);
+                    }
                 }
             }
         }
@@ -672,7 +691,11 @@ pub fn list(ctx: &Context) -> AppResult<StackList> {
         }
         let health = health::observe(&policy, containers, discovery_error.is_some());
         let audit = if crate::is_root() {
-            audit::summary(&files, workdir.as_deref())
+            audit::summary(
+                &files,
+                workdir.as_deref(),
+                enrollment.and_then(|e| e.env_file.as_deref()),
+            )
         } else {
             vec![]
         };
@@ -693,13 +716,13 @@ pub fn list(ctx: &Context) -> AppResult<StackList> {
             },
             notifications: enrollment.is_some() && policy.notify,
             ignored_services: policy.ignore.clone(),
-            migration_pending: pending.contains(id),
+            migration_pending,
             monitoring: enrollment.is_some_and(|e| {
                 e.enabled && policy.watch && !matches!(eligibility.code, "excluded" | "disabled")
             }),
             health,
             audit,
-            last_checked: state.checked_at,
+            last_checked: enrollment.and(state.checked_at),
             id: id.clone(),
             project: id.clone(),
             workdir,
@@ -718,8 +741,8 @@ pub fn list(ctx: &Context) -> AppResult<StackList> {
             eligibility: eligibility.code,
             reason: eligibility.reason,
             warnings,
-            last_result: state.last_result,
-            recovery_pending: state.recovery.is_some() || pending.contains(id),
+            last_result: enrollment.and(state.last_result),
+            recovery_pending: state.recovery.is_some() || migration_pending,
         });
     }
     Ok(StackList {
@@ -780,7 +803,7 @@ pub fn command(ctx: &Context, action: DockerAction) -> AppResult<Report> {
         DockerAction::Audit { id } => audit::show(ctx, &id),
         DockerAction::Enroll {
             auto_update,
-            check_only: _,
+            check_only,
             file,
             overrides,
             project,
@@ -796,6 +819,7 @@ pub fn command(ctx: &Context, action: DockerAction) -> AppResult<Report> {
             env_file,
             profiles,
             auto_update,
+            check_only,
         ),
         DockerAction::Show { .. } => Err(Error::invalid("Expected a Docker enrollment change")),
         DockerAction::Enable { id } => set_enabled(ctx, &id, true),
@@ -808,6 +832,16 @@ pub fn command(ctx: &Context, action: DockerAction) -> AppResult<Report> {
         DockerAction::Unenroll { id } => {
             get(ctx, &id)?
                 .ok_or_else(|| Error::invalid(format!("Unknown enrolled Docker stack {id}")))?;
+            if migration::pending(ctx)?.contains(&id) {
+                return Err(Error::blocked(format!(
+                    "Resolve the pending migration for {id} with sudo foreman docker stack rollback {id} before unenrolling"
+                )));
+            }
+            if update::has_recovery(ctx, &id)? {
+                return Err(Error::blocked(format!(
+                    "Resolve pending rollback recovery for {id} with sudo foreman docker stack retry {id} before unenrolling"
+                )));
+            }
             store::remove(&enrollment_path(ctx, &id))?;
             Ok(Report::new(
                 Outcome::Completed,
@@ -827,6 +861,7 @@ fn enroll(
     env_file: Option<PathBuf>,
     profiles: Vec<String>,
     auto_update: bool,
+    check_only: bool,
 ) -> AppResult<Report> {
     if disabled(ctx) {
         return Err(Error::blocked("Docker module is disabled"));
@@ -845,7 +880,16 @@ fn enroll(
         files.push(input::absolute(&cwd, &file)?);
     }
     let env_file = match env_file {
-        Some(file) => Some(input::absolute(&cwd, &file)?),
+        Some(file) => {
+            let path = input::absolute(&cwd, &file)?;
+            if !input::exists(&path)? {
+                return Err(Error::invalid(format!(
+                    "Specified --env-file {} does not exist",
+                    path.display()
+                )));
+            }
+            Some(path)
+        }
         None => {
             let dotenv = workdir.join(".env");
             input::exists(&dotenv)?.then_some(dotenv)
@@ -928,6 +972,14 @@ fn enroll(
             return Err(Error::blocked(
                 "An enrollment already uses this project name with different inputs. Review and unenroll it before changing identity.",
             ));
+        }
+        if (auto_update && !existing.policy.auto_update)
+            || (check_only && existing.policy.auto_update)
+        {
+            return Err(Error::blocked(format!(
+                "Docker stack {} is already enrolled with a different update policy. Change it with sudo foreman docker stack policy {}",
+                enrollment.project, enrollment.project
+            )));
         }
         let mut report = Report::new(
             Outcome::Unchanged,

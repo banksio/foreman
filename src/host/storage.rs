@@ -64,18 +64,27 @@ fn parse_hex_u8(text: &str) -> Option<u8> {
 
 fn evaluate_emmc(device: &str, pre_eol: Option<u8>, life_time: &[u8]) -> Finding {
     let mut severity = Severity::Ok;
+    let mut reserved = false;
     if let Some(eol) = pre_eol {
         let eol_severity = match eol {
-            0x03.. => Severity::Critical,
+            0x03 => Severity::Critical,
             0x02 => Severity::Warn,
+            0x04.. => {
+                reserved = true;
+                Severity::Warn
+            }
             _ => Severity::Ok,
         };
         severity = severity.max(eol_severity);
     }
     for &wear in life_time {
         let wear_severity = match wear {
-            0x0b.. => Severity::Critical,
+            0x0b => Severity::Critical,
             0x09..=0x0a => Severity::Warn,
+            0x0c.. => {
+                reserved = true;
+                Severity::Warn
+            }
             _ => Severity::Ok,
         };
         severity = severity.max(wear_severity);
@@ -97,6 +106,9 @@ fn evaluate_emmc(device: &str, pre_eol: Option<u8>, life_time: &[u8]) -> Finding
     let message = match severity {
         Severity::Critical => format!(
             "eMMC device {device} reached critical end-of-life ({detail}); replace storage before further writes"
+        ),
+        Severity::Warn if reserved => format!(
+            "eMMC device {device} reported reserved JEDEC health value ({detail}); verify storage health manually"
         ),
         Severity::Warn => format!(
             "eMMC device {device} wear is at or above 80% ({detail}); plan storage replacement"
@@ -127,6 +139,14 @@ impl Probe for EmmcProbe {
                 .unwrap_or_default();
             if pre_eol.is_some() || !life_time.is_empty() {
                 findings.push(evaluate_emmc(&name, pre_eol, &life_time));
+            } else {
+                findings.push(Finding {
+                    device: name.clone(),
+                    severity: Severity::Warn,
+                    message: format!(
+                        "eMMC device {name} health attributes could not be read or parsed"
+                    ),
+                });
             }
         }
         findings

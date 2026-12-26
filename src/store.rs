@@ -58,6 +58,13 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> AppResult<()> {
 pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> AppResult<()> {
     let parent = path
         .parent()
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+        })
         .ok_or_else(|| Error::invalid("Path has no parent directory"))?;
     check_protected_parent(parent)?;
     fs::create_dir_all(parent)?;
@@ -76,7 +83,12 @@ pub fn remove(path: &Path) -> AppResult<()> {
     match fs::remove_file(path) {
         Ok(()) => {
             if let Some(parent) = path.parent() {
-                File::open(parent)?.sync_all()?;
+                let dir = if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                };
+                File::open(dir)?.sync_all()?;
             }
             Ok(())
         }

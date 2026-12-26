@@ -8,7 +8,7 @@
     exit 1
   }
 
-  tag=v0.6.0
+  tag=v0.6.1
   migration=()
   while [[ $# != 0 ]]; do
     case "$1" in
@@ -27,7 +27,7 @@
     esac
     shift
   done
-  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'Expected a stable tag such as v0.6.0.'
+  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'Expected a stable tag such as v0.6.1.'
 
   [[ $(uname -s) == Linux ]] || die 'This installer requires Linux.'
   for cmd in curl dpkg sha256sum mktemp jq openssl; do
@@ -48,7 +48,14 @@
 
   version=${tag#v}
   temp=$(mktemp -d "${TMPDIR:-/tmp}/foreman-install.XXXXXXXX")
-  trap 'rm -rf -- "$temp"' EXIT
+  runner=''
+  cleanup() {
+    rm -rf -- "$temp"
+    if [[ -n $runner && $runner != "$temp/"* ]]; then
+      "${elevate[@]}" rm -f -- "$runner" || true
+    fi
+  }
+  trap cleanup EXIT
   release=https://github.com/banksio/foreman/releases/download/$tag
 
   fetch() {
@@ -102,7 +109,13 @@ FOREMAN_ROOT_KEY
   fi
   printf 'Activating Foreman in /usr/local/bin\n' >&2
   chmod 0700 "$temp/$asset"
-  "${elevate[@]}" "$temp/$asset" __install-standalone "$temp" "${migration[@]}"
+  runner=$temp/$asset
+  if ! "$runner" --version >/dev/null 2>&1; then
+    "${elevate[@]}" install -d -m 0755 /usr/local/lib/foreman
+    runner=$("${elevate[@]}" mktemp /usr/local/lib/foreman/.install-foreman.XXXXXXXX)
+    "${elevate[@]}" install -m 0700 "$temp/$asset" "$runner"
+  fi
+  "${elevate[@]}" "$runner" __install-standalone "$temp" "${migration[@]}"
   /usr/local/bin/foreman --version
   printf '\nCheck the host and preview maintenance\n  foreman status\n  foreman updates status\n  sudo foreman run --dry-run --no-reboot\n'
   if [[ ${#migration[@]} != 0 ]]; then

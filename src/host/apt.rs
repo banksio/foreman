@@ -169,7 +169,7 @@ struct Installed {
 type Inventory = BTreeMap<String, Vec<Installed>>;
 
 static SIM_ACTION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(Inst|Conf|Remv|Purg) ([a-z0-9][a-z0-9+.-]*)(?::([a-z0-9-]+))?(?: \[([^\s\]]+)\])?(?: \(([^\s)]+)[^)]*? \[([a-z0-9-]+)\]\))?(?: \[.*\])?$")
+    Regex::new(r"^(Inst|Conf|Remv|Purg) ([a-z0-9][a-z0-9+.-]*)(?::([a-z0-9-]+))?(?: \[([^\s\]]+)\])?(?: \(([^\s)]+).*? \[([a-z0-9-]+)\]\))?(?: \[.*\])?$")
         .expect("valid APT simulation expression")
 });
 static SIM_SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
@@ -363,7 +363,7 @@ fn audit(env: &[(&str, &str)]) -> AppResult<bool> {
                 !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
             })
         });
-    Ok(journal || !result.stdout.trim().is_empty() || !result.stderr.trim().is_empty())
+    Ok(journal || !result.stdout.trim().is_empty())
 }
 
 fn recover(env: &[(&str, &str)]) -> AppResult<()> {
@@ -418,20 +418,22 @@ fn local_inventory() -> AppResult<(String, Inventory)> {
         let [name, architecture, version, essential, protected, status] = fields.as_slice() else {
             return Err(Error::blocked("Unrecognized installed package metadata"));
         };
-        if !matches!(*status, "ii " | "hi " | "ii" | "hi") {
+        let trimmed = status.trim_end();
+        if !matches!(trimmed, "ii" | "hi" | "rc") {
             continue;
         }
         if name.is_empty() || architecture.is_empty() || version.is_empty() {
             return Err(Error::blocked("Incomplete installed package metadata"));
         }
+        let residual = trimmed == "rc";
         inventory
             .entry((*name).into())
             .or_default()
             .push(Installed {
                 architecture: (*architecture).into(),
                 version: (*version).into(),
-                protected: *essential == "yes" || *protected == "yes",
-                held: status.starts_with('h'),
+                protected: !residual && (*essential == "yes" || *protected == "yes"),
+                held: !residual && trimmed.starts_with('h'),
             });
     }
     Ok((native, inventory))
@@ -690,9 +692,9 @@ fn gate(ctx: &Context<'_>, actions: &[Action], inventory: &Inventory) -> AppResu
                 .get(package)
                 .is_some_and(|items| items.iter().any(|item| item.protected))
             || package.starts_with("linux-image-")
-                && (!package["linux-image-".len()..]
-                    .starts_with(|character: char| character.is_ascii_digit())
-                    || package == format!("linux-image-{}", ctx.host.kernel));
+                && (!super::kernel::versioned_image(package)
+                    || super::kernel::image_release_name(package)
+                        == Some(ctx.host.kernel.as_str()));
         if protected {
             return Err(Error::blocked(format!(
                 "The APT plan would remove protected package {package}"
@@ -715,12 +717,25 @@ struct Estimate {
     boot: u64,
 }
 
+fn max_boot_file_bytes(prefix: &str) -> u64 {
+    fs::read_dir("/boot")
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+        .filter_map(|entry| entry.metadata().ok().map(|metadata| metadata.len()))
+        .max()
+        .unwrap_or(0)
+}
+
 fn estimate(actions: &[Action], native: &str) -> AppResult<Estimate> {
     let mut totals = Estimate::default();
     let installs: Vec<_> = actions
         .iter()
         .filter(|item| item.kind == Kind::Unpack)
         .collect();
+    let mut kernel_boot_bytes = None;
     for batch in installs.chunks(48) {
         let packages: Vec<_> = batch
             .iter()
@@ -761,33 +776,41 @@ fn estimate(actions: &[Action], native: &str) -> AppResult<Estimate> {
             let package = action.package.as_str();
             let unavailable =
                 || Error::blocked(format!("APT size metadata is missing for {package}"));
-            let mut archive_bytes = 0;
-            let mut installed_bytes = 0;
+            let mut archive_bytes = None;
+            let mut installed_bytes = None;
             for fields in matches {
-                let size = fields.get("Size").and_then(|size| size.parse::<u64>().ok());
-                let unpack = fields
+                if let Some(size) = fields
+                    .get("Size")
+                    .and_then(|size| size.parse::<u64>().ok())
+                    .filter(|&size| size > 0)
+                {
+                    archive_bytes = Some(archive_bytes.map_or(size, |cur: u64| cur.max(size)));
+                }
+                if let Some(unpack) = fields
                     .get("Installed-Size")
-                    .and_then(|size| size.parse::<u64>().ok());
-                if let (Some(size), Some(unpack)) = (size, unpack) {
-                    archive_bytes = archive_bytes.max(size);
-                    installed_bytes = installed_bytes.max(unpack.saturating_mul(1024));
+                    .and_then(|size| size.parse::<u64>().ok())
+                {
+                    let bytes = unpack.saturating_mul(1024);
+                    installed_bytes =
+                        Some(installed_bytes.map_or(bytes, |cur: u64| cur.max(bytes)));
                 }
             }
-            if archive_bytes == 0 || installed_bytes == 0 {
+            let Some(archive_bytes) = archive_bytes else {
                 return Err(unavailable());
-            }
+            };
+            let installed_bytes =
+                installed_bytes.unwrap_or_else(|| archive_bytes.saturating_mul(4));
             totals.download = totals.download.saturating_add(archive_bytes);
             // Reserve the complete unpacked footprint while the currently installed version exists.
             totals.unpack = totals.unpack.saturating_add(installed_bytes);
-            if super::kernel::versioned_image(package)
-                || matches!(
-                    package,
-                    "raspberrypi-kernel"
-                        | "raspi-firmware"
-                        | "raspberrypi-bootloader"
-                        | "rpi-eeprom"
-                )
-            {
+            if super::kernel::versioned_image(package) {
+                let image_bytes = *kernel_boot_bytes
+                    .get_or_insert_with(|| max_boot_file_bytes("vmlinuz-").max(32 * MIB));
+                totals.boot = totals.boot.saturating_add(image_bytes);
+            } else if matches!(
+                package,
+                "raspberrypi-kernel" | "raspi-firmware" | "raspberrypi-bootloader" | "rpi-eeprom"
+            ) {
                 totals.boot = totals.boot.saturating_add(installed_bytes);
             }
         }
@@ -799,20 +822,7 @@ fn estimate(actions: &[Action], native: &str) -> AppResult<Estimate> {
                 || item.package.starts_with("initramfs-tools")
         })
     {
-        let initramfs = fs::read_dir("/boot")
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("initrd.img-")
-            })
-            .filter_map(|entry| entry.metadata().ok().map(|metadata| metadata.len()))
-            .max()
-            .unwrap_or(0);
+        let initramfs = max_boot_file_bytes("initrd.img-");
         totals.boot = totals
             .boot
             .saturating_add(initramfs.saturating_mul(2).max(32 * MIB));
@@ -892,6 +902,9 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
         warnings.push("Preview uses cached APT indexes. A real upgrade refreshes indexes and revalidates the plan.".into());
     }
     let ubuntu = ubuntu_profile(ctx);
+    let mut had_changes = false;
+    let mut any_running_kernel_updated = false;
+    let mut any_docker_updated = false;
     for attempt in 0..=1 {
         let (native, inventory) = local_inventory()?;
         let simulation = simulate(&["full-upgrade"], &inventory, &native, &env)?;
@@ -907,6 +920,24 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
             .filter(|item| item.kind != Kind::Configure)
             .count();
         if actions.is_empty() {
+            if attempt > 0 && had_changes {
+                let mut detail = serde_json::json!({
+                    "actions": actions,
+                    "running_kernel_updated": any_running_kernel_updated,
+                    "docker_updated": any_docker_updated,
+                });
+                if !phased.is_empty() {
+                    warnings.push(format_phased_warning(&phased));
+                    detail["phased"] = serde_json::json!(phased);
+                }
+                let mut report = Report::new(
+                    Outcome::Completed,
+                    "Changed host packages after dpkg recovery",
+                )
+                .detail(detail);
+                report.warnings = warnings;
+                return Ok(report);
+            }
             let mut report = Report::new(Outcome::Unchanged, "Host packages are current");
             if !phased.is_empty() {
                 warnings.push(format_phased_warning(&phased));
@@ -925,7 +956,8 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
         }
         let running_kernel_updated = actions.iter().any(|action| {
             action.kind == Kind::Unpack
-                && (action.package == format!("linux-image-{}", ctx.host.kernel)
+                && (super::kernel::image_release_name(&action.package)
+                    == Some(ctx.host.kernel.as_str())
                     || super::pi_profile(ctx) && action.package == "raspberrypi-kernel")
         });
         let docker_updated = actions.iter().any(|action| {
@@ -936,6 +968,9 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
                 )
         });
         if !ctx.dry_run {
+            had_changes = true;
+            any_running_kernel_updated |= running_kernel_updated;
+            any_docker_updated |= docker_updated;
             // Record before dpkg because even interrupted unpacking can overwrite the on-disk running kernel.
             if running_kernel_updated {
                 record_kernel_upgrade(ctx)?;
@@ -982,8 +1017,8 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
         let mut detail = serde_json::json!({
             "actions": actions,
             "space": required,
-            "running_kernel_updated": running_kernel_updated,
-            "docker_updated": docker_updated
+            "running_kernel_updated": any_running_kernel_updated || running_kernel_updated,
+            "docker_updated": any_docker_updated || docker_updated
         });
         if !phased.is_empty() {
             warnings.push(format_phased_warning(&phased));
@@ -1280,6 +1315,13 @@ mod tests {
         );
         assert!(
             parse_simulation(&simulation.replace("3.0.2", "2.9.1"), &inventory, "arm64").is_err()
+        );
+        let with_parens = "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\nInst openssl [3.0.1] (3.0.2 Ubuntu (Noble):24.04/noble [amd64])\nConf openssl (3.0.2 Ubuntu (Noble):24.04/noble [amd64])\n";
+        assert_eq!(
+            parse_simulation(with_parens, &inventory, "amd64")
+                .unwrap()
+                .len(),
+            2
         );
     }
 

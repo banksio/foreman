@@ -90,6 +90,16 @@ pub fn read(ctx: &Context<'_>) -> AppResult<Option<Cycle>> {
     Ok(cycle)
 }
 
+pub fn check_reboot_record(ctx: &Context<'_>) -> AppResult<()> {
+    let path = ctx.paths.observation(REBOOT);
+    if let Some(record) = store::read_json::<RebootRecord>(&path)?
+        && record.schema_version != 1
+    {
+        return Err(Error::invalid("Unsupported reboot record"));
+    }
+    Ok(())
+}
+
 impl Cycle {
     pub fn phase_name(&self) -> &'static str {
         self.phase.name()
@@ -107,7 +117,9 @@ impl Cycle {
         self.outcome
     }
     pub fn current_report(&self) -> Option<&Report> {
-        self.reports.get(self.phase.name())
+        self.reports
+            .get("interruption")
+            .or_else(|| self.reports.get(self.phase.name()))
     }
     pub fn reboot_mode(&self) -> RebootMode {
         self.mode
@@ -253,7 +265,14 @@ fn finish(ctx: &Context<'_>, cycle: &mut Cycle, outcome: Outcome) -> AppResult<(
         ctx.err.warn(&error.message);
     }
     if let Some(attempt) = &mut cycle.schedule {
-        attempt.result = Some(Report::new(outcome, "Maintenance cycle finished"));
+        let summary = match outcome {
+            Outcome::Failed => "Maintenance cycle failed",
+            Outcome::Blocked => "Maintenance cycle blocked",
+            Outcome::Busy => "Maintenance cycle could not run because another run was active",
+            Outcome::Invalid => "Maintenance cycle stopped due to invalid configuration",
+            _ => "Maintenance cycle finished",
+        };
+        attempt.result = Some(Report::new(outcome, summary));
         schedule::save_attempt(ctx, attempt)?;
     }
     if let Err(error) = notify::cycle(
@@ -307,32 +326,34 @@ pub fn run(
         false,
     );
     let mut power_warnings = Vec::new();
-    if matches!(
-        step,
-        Step::Updates | Step::Kernels | Step::Compose | Step::Workloads
-    ) {
-        host::power_check(ctx, &mut power_warnings)?;
-    }
-    let mut report = match step {
-        Step::Upgrade => {
-            let preflight = Report::from_result(providers::run(ctx, Step::Preflight, None));
+    let power_result = if matches!(step, Step::Kernels | Step::Compose | Step::Workloads) {
+        host::check_power(ctx, &mut power_warnings)
+    } else {
+        Ok(())
+    };
+    let mut report = match power_result {
+        Err(error) => Report::from_result(Err(error)),
+        Ok(()) => match step {
+            Step::Upgrade => {
+                let preflight = Report::from_result(providers::run(ctx, Step::Preflight, None));
 
-            record(ctx, Step::Preflight, &preflight)?;
-            if preflight.outcome.exit() != 0 {
-                preflight
-            } else {
-                crate::phase_result(ctx, Step::Preflight.name(), &preflight);
-                upgraded(ctx)?
+                record(ctx, Step::Preflight, &preflight)?;
+                if preflight.outcome.exit() != 0 {
+                    preflight
+                } else {
+                    crate::phase_result(ctx, Step::Preflight.name(), &preflight);
+                    Report::from_result(upgraded(ctx))
+                }
             }
-        }
-        Step::Updates => Report::from_result(crate::updates::run(ctx, stack)),
-        Step::Reboot => reboot(
-            ctx,
-            options,
-            effective_mode(ctx, options, schedule_mode),
-            None,
-        )?,
-        _ => Report::from_result(providers::run(ctx, step, stack)),
+            Step::Updates => Report::from_result(crate::updates::run(ctx, stack)),
+            Step::Reboot => Report::from_result(reboot(
+                ctx,
+                options,
+                effective_mode(ctx, options, schedule_mode),
+                None,
+            )),
+            _ => Report::from_result(providers::run(ctx, step, stack)),
+        },
     };
     if !power_warnings.is_empty() {
         power_warnings.extend(report.warnings);
@@ -489,7 +510,10 @@ fn full(
         if phase == Phase::Finished {
             break;
         }
-        cycle.in_flight = !matches!(phase, Phase::Reboot | Phase::Verify);
+        cycle.in_flight = !matches!(
+            phase,
+            Phase::Preflight | Phase::Disk | Phase::Reboot | Phase::Verify
+        );
         save(ctx, &cycle)?;
         let report = match phase {
             Phase::Preflight => Report::from_result(providers::run(ctx, Step::Preflight, None)),
@@ -502,9 +526,28 @@ fn full(
                 Some(handoff) => Report::from_result(verify(ctx, handoff)),
                 None => Report::new(Outcome::Failed, "Missing reboot verification checkpoint"),
             },
-            Phase::Kernels => Report::from_result(providers::run(ctx, Step::Kernels, None)),
+            Phase::Kernels => {
+                let mut warnings = Vec::new();
+                if !ctx.dry_run
+                    && let Err(error) = host::check_power(ctx, &mut warnings)
+                {
+                    Report::from_result(Err(error))
+                } else {
+                    let mut report = Report::from_result(providers::run(ctx, Step::Kernels, None));
+                    if !warnings.is_empty() {
+                        warnings.extend(report.warnings);
+                        report.warnings = warnings;
+                    }
+                    report
+                }
+            }
             Phase::Workloads => {
-                if !ctx.module_enabled("docker") {
+                let mut warnings = Vec::new();
+                if !ctx.dry_run
+                    && let Err(error) = host::check_power(ctx, &mut warnings)
+                {
+                    Report::from_result(Err(error))
+                } else if !ctx.module_enabled("docker") {
                     if ctx.config.compose.enabled
                         && ctx.config.modules.get("docker") != Some(&false)
                         && ctx.module_enabled("linux")
@@ -520,7 +563,13 @@ fn full(
                 } else if let Err(error) = workload_ready(ctx, &cycle) {
                     Report::new(error.outcome, error.message)
                 } else {
-                    Report::from_result(providers::run(ctx, Step::Workloads, None))
+                    let mut report =
+                        Report::from_result(providers::run(ctx, Step::Workloads, None));
+                    if !warnings.is_empty() {
+                        warnings.extend(report.warnings);
+                        report.warnings = warnings;
+                    }
+                    report
                 }
             }
             Phase::Disk => Report::from_result(providers::run(ctx, Step::Disk, None)),
@@ -554,22 +603,23 @@ fn full(
         let failed = report.outcome == Outcome::Failed;
         cycle.reports.insert(phase.name().into(), report.clone());
         // On an interrupted phase, retain in-flight state unless it was read-only.
-        if !process::interrupted() {
+        if !process::interrupted() || matches!(phase, Phase::Preflight | Phase::Disk) {
             cycle.in_flight = false;
         }
         if let Some(step) = step {
             record(ctx, step, &report)?;
+        }
+        // A successful reboot request leaves the verification checkpoint in place even if systemd
+        // immediately sends SIGTERM while tearing down services for the reboot.
+        if phase == Phase::Reboot && cycle.phase == Phase::Verify && !problem {
+            save(ctx, &cycle)?;
+            return Ok(report);
         }
         if process::interrupted() {
             save(ctx, &cycle)?;
             return Err(Error::failed(
                 "Cycle interrupted; its checkpoint has been retained",
             ));
-        }
-        // A successful reboot request leaves the verification checkpoint in place.
-        if phase == Phase::Reboot && cycle.phase == Phase::Verify && !problem {
-            save(ctx, &cycle)?;
-            return Ok(report);
         }
         if waited {
             save(ctx, &cycle)?;
@@ -615,6 +665,9 @@ fn summarize(outcomes: impl IntoIterator<Item = Outcome>) -> Outcome {
             Outcome::Failed => return Outcome::Failed,
             Outcome::Invalid if overall != Outcome::Failed => overall = Outcome::Invalid,
             Outcome::Blocked if overall != Outcome::Invalid => overall = Outcome::Blocked,
+            Outcome::Busy if !matches!(overall, Outcome::Invalid | Outcome::Blocked) => {
+                overall = Outcome::Busy
+            }
             _ => {}
         }
     }
@@ -638,7 +691,10 @@ fn workload_ready(ctx: &Context<'_>, cycle: &Cycle) -> AppResult<()> {
                 ));
             }
         }
-        if cycle.handoff.is_none() && upgrade.details["docker_updated"].as_bool() == Some(true) {
+        if cycle.handoff.is_none()
+            && upgrade.details["docker_updated"].as_bool() == Some(true)
+            && has_enrollments(ctx)?
+        {
             return wait_for_docker(ctx);
         }
     }
@@ -795,14 +851,19 @@ fn reboot(
             ));
         }
     }
-    store::write_json(
-        &path,
-        &RebootRecord {
-            schema_version: 1,
-            attempted: now,
-        },
-    )?;
-    systemd::checked(&["reboot", "--no-block"])?;
+    let record_value = RebootRecord {
+        schema_version: 1,
+        attempted: now,
+    };
+    if let Err(error) = systemd::checked(&["reboot", "--no-block"]) {
+        if process::interrupted() {
+            let _ = store::write_json(&path, &record_value);
+        } else {
+            return Err(error);
+        }
+    } else {
+        store::write_json(&path, &record_value)?;
+    }
     let mut report = Report::new(
         Outcome::Completed,
         format!("Reboot handed off to systemd: {}", observation.reason),
@@ -824,6 +885,14 @@ mod tests {
         );
         assert_eq!(
             summarize([Outcome::Skipped, Outcome::Blocked]),
+            Outcome::Blocked
+        );
+        assert_eq!(
+            summarize([Outcome::Completed, Outcome::Busy]),
+            Outcome::Busy
+        );
+        assert_eq!(
+            summarize([Outcome::Busy, Outcome::Blocked]),
             Outcome::Blocked
         );
     }

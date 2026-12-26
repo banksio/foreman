@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -58,6 +58,10 @@ pub(super) fn trusted(path: &Path, directory: bool) -> AppResult<TrustedInput> {
     inspect(path, directory, false)
 }
 
+pub(super) fn safe_regular(path: &Path) -> AppResult<TrustedInput> {
+    inspect(path, false, true)
+}
+
 fn inspect(path: &Path, directory: bool, relaxed: bool) -> AppResult<TrustedInput> {
     let mut input = None;
     for ancestor in path.ancestors() {
@@ -109,9 +113,34 @@ pub(super) fn exists(path: &Path) -> AppResult<bool> {
 pub(super) fn read(path: &Path) -> AppResult<String> {
     use std::io::Read;
     const LIMIT: u64 = 1024 * 1024;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|error| {
+            Error::blocked(format!(
+                "Cannot read Docker input {}: {error}",
+                path.display()
+            ))
+        })?;
+    if !file
+        .metadata()
+        .map_err(|error| {
+            Error::blocked(format!(
+                "Cannot inspect Docker input {}: {error}",
+                path.display()
+            ))
+        })?
+        .is_file()
+    {
+        return Err(Error::blocked(format!(
+            "Docker input {} is not a regular file",
+            path.display()
+        )));
+    }
     let mut contents = String::new();
-    fs::File::open(path)
-        .and_then(|file| file.take(LIMIT + 1).read_to_string(&mut contents))
+    file.take(LIMIT + 1)
+        .read_to_string(&mut contents)
         .map_err(|error| {
             Error::blocked(format!(
                 "Cannot read Docker input {}: {error}",
@@ -129,7 +158,9 @@ pub(super) fn read(path: &Path) -> AppResult<String> {
 
 fn trusted_env(path: &Path, relaxed: bool) -> AppResult<TrustedInput> {
     let metadata = inspect(path, false, relaxed)?;
-    if read(path)?.lines().any(|line| {
+    let contents = read(path)?;
+    let body = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
+    if body.lines().any(|line| {
         let line = line.trim_start();
         let line = line
             .strip_prefix("export")
@@ -150,6 +181,42 @@ fn trusted_env(path: &Path, relaxed: bool) -> AppResult<TrustedInput> {
         )));
     }
     Ok(metadata)
+}
+
+pub(super) fn resource_files(enrollment: &Enrollment) -> AppResult<BTreeSet<PathBuf>> {
+    let mut files = BTreeSet::new();
+    let relaxed = enrollment.relax_input_ownership;
+    for path in &enrollment.files {
+        inspect(path, false, relaxed)?;
+        let mut source: Value = serde_yaml::from_str(&read(path)?).map_err(|_| {
+            Error::blocked(format!(
+                "Cannot validate Compose YAML in {}",
+                path.display()
+            ))
+        })?;
+        source.apply_merge().map_err(|_| {
+            Error::blocked(format!(
+                "Cannot validate Compose YAML merges in {}",
+                path.display()
+            ))
+        })?;
+        let Some(mapping) = untag(&source).as_mapping() else {
+            continue;
+        };
+        for name in ["configs", "secrets"] {
+            if let Some(resources) = mapping
+                .get(name)
+                .and_then(|value| untag(value).as_mapping())
+            {
+                for resource in resources.values().map(untag) {
+                    if let Some(file) = resource.get("file").and_then(Value::as_str) {
+                        files.insert(absolute(&enrollment.workdir, Path::new(file))?);
+                    }
+                }
+            }
+        }
+    }
+    Ok(files)
 }
 
 fn add_reference(
@@ -458,6 +525,11 @@ mod tests {
         let link = dir.join("linked.yaml");
         symlink(&file, &link).unwrap();
         assert!(inspect(&link, false, true).is_err());
+        assert!(read(&link).is_err());
+
+        let bom_env = dir.join(".env");
+        fs::write(&bom_env, "\u{feff}COMPOSE_FILE=evil.yaml\n").unwrap();
+        assert!(trusted_env(&bom_env, true).is_err());
     }
 
     #[test]
