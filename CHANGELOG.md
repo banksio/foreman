@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- Fix APT progress option ordering so `-o APT::Status-Fd=3` always precedes `--` during guarded kernel purges.
+- Handle socket-activated `ssh.socket` hosts when `/run/sshd` is absent during reboot validation, creating it in root apply mode and warning without writes in `--dry-run`.
+- Clean up Ubuntu kernel header and tools packages (`linux-headers-<base>`, `linux-tools-<base>`, and `linux-tools-<base>-<flavour>`) while preserving shared bases and held packages.
+- Redact URLs and surface a capped `stderr` tail in failure summaries, `--verbose` output, and JSON report details for APT, dpkg, and `sshd -t` failures.
+
 ## 0.5.0
 
 - Add unified host update status and opt-in scheduling with Standard and Full policies.
