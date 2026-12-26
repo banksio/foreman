@@ -14,14 +14,38 @@ use std::{
 
 pub(crate) mod automation;
 use super::{
-    BOOT, MIB, enforce_space, error_with_stderr, filesystem, record_kernel_upgrade, redact_urls,
+    BOOT, MIB, enforce_space, error_with_stderr, filesystem, luks, record_kernel_upgrade,
+    redact_urls, ubuntu_profile,
 };
+use crate::config::NeedrestartMode;
 
-const APT_ENV: &[(&str, &str)] = &[
-    ("DEBIAN_FRONTEND", "noninteractive"),
-    ("APT_LISTCHANGES_FRONTEND", "none"),
-    ("NEEDRESTART_MODE", "a"),
-];
+fn effective_needrestart(configured: Option<NeedrestartMode>, ubuntu: bool) -> NeedrestartMode {
+    configured.unwrap_or(if ubuntu {
+        NeedrestartMode::List
+    } else {
+        NeedrestartMode::Auto
+    })
+}
+
+pub(super) fn apt_env_for(
+    configured: Option<NeedrestartMode>,
+    ubuntu: bool,
+) -> Vec<(&'static str, &'static str)> {
+    let mut env = vec![
+        ("DEBIAN_FRONTEND", "noninteractive"),
+        ("APT_LISTCHANGES_FRONTEND", "none"),
+    ];
+    match effective_needrestart(configured, ubuntu) {
+        NeedrestartMode::Auto => env.push(("NEEDRESTART_MODE", "a")),
+        NeedrestartMode::List => env.push(("NEEDRESTART_MODE", "l")),
+        NeedrestartMode::Host => {}
+    }
+    env
+}
+
+pub(super) fn apt_env(ctx: &Context<'_>) -> Vec<(&'static str, &'static str)> {
+    apt_env_for(ctx.config.apt.needrestart_mode, ubuntu_profile(ctx))
+}
 const NO_CACHES: &[&str] = &[
     "-o",
     "Dir::Cache::pkgcache=",
@@ -88,6 +112,11 @@ const PROTECTED: &[&str] = &[
     "systemd-networkd",
     "dhcpcd",
     "dhcpcd-base",
+    "wpasupplicant",
+    "wireguard-tools",
+    "cryptsetup",
+    "cryptsetup-initramfs",
+    "lvm2",
     "docker.io",
     "docker-ce",
     "docker-ce-cli",
@@ -152,22 +181,27 @@ static DEBIAN_VERSION: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid Debian package version expression")
 });
 
-fn apt(args: &[&str], seconds: u64) -> AppResult<process::Output> {
-    apt_run(args, seconds, None)
+fn apt(args: &[&str], seconds: u64, env: &[(&str, &str)]) -> AppResult<process::Output> {
+    apt_run(args, seconds, env, None)
 }
 
-fn apt_run(args: &[&str], seconds: u64, progress: Option<&str>) -> AppResult<process::Output> {
+fn apt_run(
+    args: &[&str],
+    seconds: u64,
+    env: &[(&str, &str)],
+    progress: Option<&str>,
+) -> AppResult<process::Output> {
     let mut command = SECURE.to_vec();
     command.extend_from_slice(NO_CACHES);
     command.extend_from_slice(args);
     let timeout = Duration::from_secs(seconds);
     match progress {
-        Some(label) => process::apt_with_progress(&command, timeout, APT_ENV, label),
-        None => process::run_env("apt-get", &command, timeout, APT_ENV),
+        Some(label) => process::apt_with_progress(&command, timeout, env, label),
+        None => process::run_env("apt-get", &command, timeout, env),
     }
 }
 
-fn validate_sources() -> AppResult<()> {
+fn validate_sources(env: &[(&str, &str)]) -> AppResult<()> {
     let result = apt(
         &[
             "indextargets",
@@ -176,6 +210,7 @@ fn validate_sources() -> AppResult<()> {
             "$(SOURCESENTRY)",
         ],
         30,
+        env,
     )?;
     if !result.success {
         return Err(Error::blocked(
@@ -274,11 +309,11 @@ fn has_insecure_source_options(text: &str, deb822: bool) -> bool {
     active_insecure(&fields)
 }
 
-fn refresh(progress: bool, scheduled: bool) -> AppResult<()> {
+fn refresh(progress: bool, scheduled: bool, env: &[(&str, &str)]) -> AppResult<()> {
     let mut args = LOCK_WAIT.to_vec();
     args.extend_from_slice(UPDATE);
     for retry in 0..=2 {
-        let result = apt_run(&args, 600, progress.then_some("APT indexes"))?;
+        let result = apt_run(&args, 600, env, progress.then_some("APT indexes"))?;
         if result.success {
             return Ok(());
         }
@@ -314,8 +349,8 @@ fn refresh(progress: bool, scheduled: bool) -> AppResult<()> {
     unreachable!("bounded refresh loop returns on its final attempt")
 }
 
-fn audit() -> AppResult<bool> {
-    let result = process::run_env("dpkg", &["--audit"], Duration::from_secs(45), APT_ENV)?;
+fn audit(env: &[(&str, &str)]) -> AppResult<bool> {
+    let result = process::run_env("dpkg", &["--audit"], Duration::from_secs(45), env)?;
     if !result.success {
         return Err(Error::blocked("dpkg could not verify package consistency"));
     }
@@ -331,14 +366,14 @@ fn audit() -> AppResult<bool> {
     Ok(journal || !result.stdout.trim().is_empty() || !result.stderr.trim().is_empty())
 }
 
-fn recover() -> AppResult<()> {
+fn recover(env: &[(&str, &str)]) -> AppResult<()> {
     let result = process::run_env(
         "dpkg",
         &["--force-confdef", "--force-confold", "--configure", "-a"],
         Duration::from_secs(900),
-        APT_ENV,
+        env,
     )?;
-    if !result.success || audit()? {
+    if !result.success || audit(env)? {
         return Err(super::error_with_stderr(
             Outcome::Failed,
             "Package recovery failed. Review dpkg --audit before retrying.",
@@ -348,10 +383,11 @@ fn recover() -> AppResult<()> {
     Ok(())
 }
 
-pub(super) fn clean() -> AppResult<()> {
+pub(super) fn clean(ctx: &Context<'_>) -> AppResult<()> {
+    let env = apt_env(ctx);
     let mut args = LOCK_WAIT.to_vec();
     args.push("clean");
-    if apt(&args, 120)?.success {
+    if apt(&args, 120, &env)?.success {
         Ok(())
     } else {
         Err(Error::blocked("APT cache cleanup failed"))
@@ -401,10 +437,63 @@ fn local_inventory() -> AppResult<(String, Inventory)> {
     Ok((native, inventory))
 }
 
-fn simulate(command: &[&str], inventory: &Inventory, native: &str) -> AppResult<Vec<Action>> {
+struct Simulation {
+    actions: Vec<Action>,
+    phased: Vec<String>,
+}
+
+fn parse_phased(text: &str) -> Vec<String> {
+    let mut deferred = BTreeSet::new();
+    let mut collecting = false;
+    for line in text.lines() {
+        if line.trim() == "The following upgrades have been deferred due to phasing:" {
+            collecting = true;
+            continue;
+        }
+        if collecting {
+            if line.starts_with([' ', '\t']) && !line.trim().is_empty() {
+                for token in line.split_whitespace() {
+                    deferred.insert(token.to_owned());
+                }
+            } else {
+                collecting = false;
+            }
+        }
+    }
+    deferred.into_iter().collect()
+}
+
+fn format_phased_warning(phased: &[String]) -> String {
+    let noun = if phased.len() == 1 {
+        "upgrade"
+    } else {
+        "upgrades"
+    };
+    if phased.len() <= 5 {
+        format!(
+            "{} package {noun} deferred due to phasing: {}",
+            phased.len(),
+            phased.join(", ")
+        )
+    } else {
+        format!(
+            "{} package {noun} deferred due to phasing: {}, and {} more",
+            phased.len(),
+            phased[..5].join(", "),
+            phased.len() - 5
+        )
+    }
+}
+
+fn simulate(
+    command: &[&str],
+    inventory: &Inventory,
+    native: &str,
+    env: &[(&str, &str)],
+) -> AppResult<Simulation> {
     let mut args = vec!["-s", "-o", "APT::Output-Version=20"];
     args.extend_from_slice(command);
-    let result = apt(&args, 180)?;
+    let result = apt(&args, 180, env)?;
     if !result.success {
         return Err(super::error_with_stderr(
             Outcome::Blocked,
@@ -412,7 +501,10 @@ fn simulate(command: &[&str], inventory: &Inventory, native: &str) -> AppResult<
             &result.stderr,
         ));
     }
-    parse_simulation(&result.stdout, inventory, native)
+    Ok(Simulation {
+        actions: parse_simulation(&result.stdout, inventory, native)?,
+        phased: parse_phased(&result.stdout),
+    })
 }
 
 fn parse_simulation(text: &str, inventory: &Inventory, native: &str) -> AppResult<Vec<Action>> {
@@ -587,6 +679,7 @@ fn gate(ctx: &Context<'_>, actions: &[Action], inventory: &Inventory) -> AppResu
             continue;
         }
         let protected = PROTECTED.contains(&package)
+            || (ctx.module_enabled("luks") && luks::is_protected(package))
             || ctx
                 .config
                 .apt
@@ -740,6 +833,8 @@ fn space(ctx: &Context<'_>, required: Estimate) -> AppResult<()> {
         .saturating_add(if same_cache { required.download } else { 0 });
     let root_device = root.device;
     enforce_space("/", root, root_required)?;
+    let floor = ctx.config.preflight.min_free_boot_mb.saturating_mul(MIB);
+    let mut checked_devices = BTreeSet::from([root_device]);
     let boot_path = if super::pi_profile(ctx) && Path::new(BOOT).is_dir() {
         BOOT
     } else {
@@ -747,8 +842,7 @@ fn space(ctx: &Context<'_>, required: Estimate) -> AppResult<()> {
     };
     if Path::new(boot_path).is_dir() {
         let boot = filesystem(boot_path)?;
-        if boot.device != root_device {
-            let floor = ctx.config.preflight.min_free_boot_mb.saturating_mul(MIB);
+        if checked_devices.insert(boot.device) {
             enforce_space(boot_path, boot, floor.saturating_add(required.boot))?;
         } else if required.boot > 0 {
             enforce_space(
@@ -756,6 +850,12 @@ fn space(ctx: &Context<'_>, required: Estimate) -> AppResult<()> {
                 filesystem("/")?,
                 root_required.saturating_add(required.boot),
             )?;
+        }
+    }
+    if Path::new("/boot/efi").is_dir() {
+        let efi = filesystem("/boot/efi")?;
+        if checked_devices.insert(efi.device) {
+            enforce_space("/boot/efi", efi, floor)?;
         }
     }
     Ok(())
@@ -769,8 +869,9 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
     if !ctx.host.is_debian() {
         return Err(Error::blocked("No host package provider is active"));
     }
-    validate_sources()?;
-    let dirty = audit()?;
+    let env = apt_env(ctx);
+    validate_sources(&env)?;
+    let dirty = audit(&env)?;
     if dirty && ctx.dry_run {
         return Ok(Report::new(
             Outcome::Blocked,
@@ -778,10 +879,10 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
         ));
     }
     if dirty {
-        recover()?;
+        recover(&env)?;
     }
     if !ctx.dry_run {
-        refresh(ctx.progress, scheduled)?;
+        refresh(ctx.progress, scheduled, &env)?;
     }
     let mut warnings = Vec::new();
     if dirty {
@@ -790,9 +891,16 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
     if ctx.dry_run {
         warnings.push("Preview uses cached APT indexes. A real upgrade refreshes indexes and revalidates the plan.".into());
     }
+    let ubuntu = ubuntu_profile(ctx);
     for attempt in 0..=1 {
         let (native, inventory) = local_inventory()?;
-        let actions = simulate(&["full-upgrade"], &inventory, &native)?;
+        let simulation = simulate(&["full-upgrade"], &inventory, &native, &env)?;
+        let actions = simulation.actions;
+        let phased = if ubuntu {
+            simulation.phased
+        } else {
+            Vec::new()
+        };
         gate(ctx, &actions, &inventory)?;
         let changes = actions
             .iter()
@@ -800,6 +908,10 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
             .count();
         if actions.is_empty() {
             let mut report = Report::new(Outcome::Unchanged, "Host packages are current");
+            if !phased.is_empty() {
+                warnings.push(format_phased_warning(&phased));
+                report = report.detail(serde_json::json!({ "phased": phased }));
+            }
             report.warnings = warnings;
             return Ok(report);
         }
@@ -808,7 +920,7 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
             if ctx.dry_run {
                 return Err(err);
             }
-            clean()?;
+            clean(ctx)?;
             space(ctx, required)?;
         }
         let running_kernel_updated = actions.iter().any(|action| {
@@ -833,6 +945,7 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
                 &actions,
                 ctx.config.apt.max_removals == 0,
                 5400,
+                &env,
                 ctx.progress.then_some("APT upgrade"),
             )?;
             if !result.success {
@@ -844,8 +957,8 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
                         "The live APT transaction differs from its validated simulation. Run Foreman again to review a fresh plan.",
                     ));
                 }
-                if attempt == 0 && audit()? {
-                    recover()?;
+                if attempt == 0 && audit(&env)? {
+                    recover(&env)?;
                     warnings.push("Recovered dpkg after the first upgrade attempt and rebuilt the transaction".into());
                     continue;
                 }
@@ -855,7 +968,7 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
                     &result.stderr,
                 ));
             }
-            if audit()? {
+            if audit(&env)? {
                 return Err(Error::failed(
                     "Package verification found incomplete dpkg work after APT returned",
                 ));
@@ -866,9 +979,21 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
         } else {
             "Changed"
         };
-        let mut report = Report::new(Outcome::Completed, format!("{verb} {changes} host packages")).detail(serde_json::json!({
-            "actions": actions, "space": required, "running_kernel_updated": running_kernel_updated, "docker_updated": docker_updated
-        }));
+        let mut detail = serde_json::json!({
+            "actions": actions,
+            "space": required,
+            "running_kernel_updated": running_kernel_updated,
+            "docker_updated": docker_updated
+        });
+        if !phased.is_empty() {
+            warnings.push(format_phased_warning(&phased));
+            detail["phased"] = serde_json::json!(phased);
+        }
+        let mut report = Report::new(
+            Outcome::Completed,
+            format!("{verb} {changes} host packages"),
+        )
+        .detail(detail);
         report.warnings = warnings;
         return Ok(report);
     }
@@ -876,8 +1001,9 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
 }
 
 pub(super) fn guarded_purge(targets: &[String], ctx: &Context<'_>) -> AppResult<Vec<Action>> {
-    validate_sources()?;
-    if audit()? {
+    let env = apt_env(ctx);
+    validate_sources(&env)?;
+    if audit(&env)? {
         return Err(Error::blocked(
             "Pending dpkg recovery prevents kernel cleanup",
         ));
@@ -885,7 +1011,7 @@ pub(super) fn guarded_purge(targets: &[String], ctx: &Context<'_>) -> AppResult<
     let (native, inventory) = local_inventory()?;
     let mut command = vec!["purge", "--"];
     command.extend(targets.iter().map(String::as_str));
-    let actions = simulate(&command, &inventory, &native)?;
+    let actions = simulate(&command, &inventory, &native, &env)?.actions;
     let planned: BTreeSet<_> = actions
         .iter()
         .map(|action| action.package.as_str())
@@ -916,6 +1042,7 @@ pub(super) fn guarded_purge(targets: &[String], ctx: &Context<'_>) -> AppResult<
             &actions,
             false,
             1200,
+            &env,
             ctx.progress.then_some("APT kernel purge"),
         )?;
         if !result.success {
@@ -933,7 +1060,7 @@ pub(super) fn guarded_purge(targets: &[String], ctx: &Context<'_>) -> AppResult<
                 &result.stderr,
             ));
         }
-        if audit()? {
+        if audit(&env)? {
             return Err(Error::failed("Kernel purge left incomplete dpkg work"));
         }
     }
@@ -945,6 +1072,7 @@ fn guarded_apply(
     actions: &[Action],
     no_remove: bool,
     seconds: u64,
+    env: &[(&str, &str)],
     progress: Option<&str>,
 ) -> AppResult<process::Output> {
     let mut file = tempfile::Builder::new()
@@ -993,7 +1121,7 @@ fn guarded_apply(
         args.push("--no-remove");
     }
     args.extend_from_slice(command);
-    apt_run(&args, seconds, progress)
+    apt_run(&args, seconds, env, progress)
 }
 
 const MAX_HOOK_INPUT: u64 = 16 * MIB;
@@ -1187,5 +1315,68 @@ mod tests {
             );
         }
         assert_eq!(debian_version_cmp("1.0-0", "1.0"), Ordering::Equal);
+    }
+
+    #[test]
+    fn parses_ubuntu_phased_upgrade_deferrals() {
+        let output = "\
+Reading package lists...
+Building dependency tree...
+Calculating upgrade...
+The following upgrades have been deferred due to phasing:
+  libc6 openssh-client
+  systemd systemd-sysv
+The following packages will be upgraded:
+  openssl
+1 upgraded, 0 newly installed, 0 to remove and 4 not upgraded.
+";
+        assert_eq!(
+            parse_phased(output),
+            ["libc6", "openssh-client", "systemd", "systemd-sysv"]
+        );
+        assert!(
+            parse_phased("0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn needrestart_mode_defaults_to_list_on_ubuntu_and_honours_overrides() {
+        fn lookup<'a>(env: &[(&str, &'a str)]) -> Option<&'a str> {
+            env.iter()
+                .find(|(key, _)| *key == "NEEDRESTART_MODE")
+                .map(|(_, value)| *value)
+        }
+        assert_eq!(lookup(&apt_env_for(None, true)), Some("l"));
+        assert_eq!(lookup(&apt_env_for(None, false)), Some("a"));
+        assert_eq!(
+            lookup(&apt_env_for(Some(NeedrestartMode::Auto), true)),
+            Some("a")
+        );
+        assert_eq!(
+            lookup(&apt_env_for(Some(NeedrestartMode::List), false)),
+            Some("l")
+        );
+        assert_eq!(
+            lookup(&apt_env_for(Some(NeedrestartMode::Host), true)),
+            None
+        );
+        assert_eq!(
+            lookup(&apt_env_for(Some(NeedrestartMode::Host), false)),
+            None
+        );
+    }
+
+    #[test]
+    fn protects_disk_encryption_and_networking_packages() {
+        for package in [
+            "cryptsetup",
+            "cryptsetup-initramfs",
+            "lvm2",
+            "wpasupplicant",
+            "wireguard-tools",
+        ] {
+            assert!(PROTECTED.contains(&package), "{package} must be protected");
+        }
     }
 }

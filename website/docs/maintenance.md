@@ -12,7 +12,7 @@ sudo foreman run
 
 A cycle runs preflight, host upgrades, reboot evaluation, any necessary boot verification, kernel cleanup, workload maintenance, and disk reporting. Reporting remains available after a blocked phase. Foreman serializes system mutations. Wait for an active package transaction to finish before retrying a busy run.
 
-Preflight checks package tools, repository connectivity, clock state, and filesystem space. On Raspberry Pi OS it also checks power and firmware space. APT refresh uses the host's configured repositories and signature verification. Release metadata changes require operator review. The default APT removal budget is zero.
+Preflight checks package tools, repository connectivity, clock state, and filesystem space across `/`, `/boot/firmware` (on Raspberry Pi OS), and distinct `/boot` and `/boot/efi` mounts. When active on the host, preflight also checks Raspberry Pi undervoltage, battery discharge policy, eMMC wear thresholds, and LUKS unlock readiness. APT refresh uses the host's configured repositories and signature verification. Release metadata changes require operator review. The default APT removal budget is zero. During mutating runs on systemd hosts, Foreman holds a `systemd-inhibit` lock for `sleep:idle:handle-lid-switch`.
 
 Dry runs use existing local APT indexes and report changes that depend on a future index refresh, image pull, or reboot. They leave maintenance checkpoints and host settings untouched. Foreman checks repository reachability using direct TCP probes. A repository reachable only through an APT proxy may need a deployment-specific network policy before preflight can pass.
 
