@@ -17,6 +17,7 @@ Use sentence case for labels and explanations, uppercase column headings, two sp
 | Table heading | Detail label | Argument and source |
 | --- | --- | --- |
 | STACK ID | Stack ID | `docker stack show <ID>` and `run compose --stack <ID>` use the stack ID |
+| UNIT ID | Unit ID | `podman unit show <ID>` and `run podman --unit <ID>` use the `<scope>/<name>` unit ID |
 | SCHEDULE NAME | Schedule name | `schedule show <NAME>` uses the saved name |
 | MODULE ID | Module ID | `modules enable <ID>` uses the provider ID |
 

@@ -48,6 +48,15 @@ prune_dangling = true
 # registry_config = "/etc/foreman/docker-auth"
 # prune_tagged_days = 30
 
+[podman]
+enabled = true
+mode = "managed" # "managed" | "auto-update"
+users = []
+exclude = []
+health_timeout = 180
+settle = 15
+prune_dangling = true
+
 [disk]
 paths = ["/", "/boot/firmware"]
 warn_percent = 85

@@ -1,5 +1,6 @@
 use super::*;
 mod docker;
+mod podman;
 mod report;
 mod status;
 mod updates;

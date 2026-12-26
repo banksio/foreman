@@ -4,6 +4,7 @@ mod docker;
 mod host;
 mod model;
 mod notify;
+mod podman;
 mod process;
 mod providers;
 mod schedule;
@@ -40,12 +41,12 @@ const STYLES: Styles = Styles::styled()
 
 /// Local maintenance for Debian-family hosts.
 #[derive(Debug, Parser)]
-#[command(version, arg_required_else_help = true, styles = STYLES, after_help="Inspect\n  foreman status\n  foreman updates status\n  foreman docker stacks\n  foreman modules list\n\nMaintain\n  sudo foreman run --dry-run --no-reboot\n  foreman schedule list\n\nUse sudo for changes. Add --help to any command for details.")]
+#[command(version, arg_required_else_help = true, styles = STYLES, after_help="Inspect\n  foreman status\n  foreman updates status\n  foreman docker stacks\n  foreman podman units\n  foreman modules list\n\nMaintain\n  sudo foreman run --dry-run --no-reboot\n  foreman schedule list\n\nUse sudo for changes. Add --help to any command for details.")]
 struct Cli {
     #[arg(
         long,
         global = true,
-        help = "JSON for status, updates status, schedule list, docker stacks and modules list"
+        help = "JSON for status, updates status, schedule list, docker stacks, podman units and modules list"
     )]
     json: bool,
     #[arg(
@@ -104,7 +105,7 @@ impl Colors {
 enum Command {
     /// Run a maintenance cycle or one phase.
     #[command(
-        after_help = "Preview with sudo foreman run --dry-run --no-reboot\nTarget a stack with sudo foreman run compose --stack ID --dry-run"
+        after_help = "Preview with sudo foreman run --dry-run --no-reboot\nTarget a Compose stack with --stack ID or a Podman Quadlet with --unit ID"
     )]
     Run(Run),
     /// Inspect automatic updates and transfer scheduling between the system and Foreman.
@@ -128,6 +129,11 @@ enum Command {
     Docker {
         #[command(subcommand)]
         command: DockerCommand,
+    },
+    /// Discover and manage Podman Quadlet enrollments.
+    Podman {
+        #[command(subcommand)]
+        command: PodmanCommand,
     },
     /// List or configure bundled providers.
     Modules {
@@ -188,6 +194,12 @@ struct Run {
         help = "Limit run compose to one enrolled stack"
     )]
     stack: Option<String>,
+    #[arg(
+        long,
+        value_name = "ID",
+        help = "Limit run podman to one enrolled unit"
+    )]
+    unit: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -221,6 +233,32 @@ struct StackFilter {
     #[arg(long)]
     enrolled: bool,
     /// Only discovered projects without enrollment.
+    #[arg(long)]
+    unenrolled: bool,
+    /// Show warnings, failures, recovery and eligibility problems.
+    #[arg(long)]
+    attention: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum PodmanCommand {
+    /// List enrolled and discovered Podman Quadlets.
+    #[command(after_help = "Inspect an ID with foreman podman unit show <ID>")]
+    Units(PodmanFilter),
+    /// Inspect a Quadlet or manage its enrollment.
+    Unit {
+        #[command(subcommand)]
+        command: podman::PodmanAction,
+    },
+}
+
+#[derive(Args, Debug, Default)]
+#[group(multiple = false)]
+struct PodmanFilter {
+    /// Only enrolled Quadlets.
+    #[arg(long)]
+    enrolled: bool,
+    /// Only discovered Quadlets without enrollment.
     #[arg(long)]
     unenrolled: bool,
     /// Show warnings, failures, recovery and eligibility problems.
@@ -359,13 +397,16 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
                 | Command::Docker {
                     command: DockerCommand::Stacks(_)
                 }
+                | Command::Podman {
+                    command: PodmanCommand::Units(_)
+                }
                 | Command::Modules {
                     command: None | Some(ModuleCommand::List)
                 }
         )
     {
         return Err(Error::invalid(
-            "--json is available for status, updates status, schedule list, docker stacks, and modules list",
+            "--json is available for status, updates status, schedule list, docker stacks, podman units, and modules list",
         ));
     }
 
@@ -466,6 +507,9 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
             if run.stack.is_some() && run.step != Step::Compose {
                 return Err(Error::invalid("--stack requires foreman run compose"));
             }
+            if run.unit.is_some() && run.step != Step::Podman {
+                return Err(Error::invalid("--unit requires foreman run podman"));
+            }
             let options = cycle::RebootOptions {
                 no_reboot: run.no_reboot,
                 reboot_now: run.reboot_now,
@@ -473,7 +517,10 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
             cycle::run(
                 &ctx,
                 run.step,
-                run.stack.as_deref().or(run.category.as_deref()),
+                run.stack
+                    .as_deref()
+                    .or(run.unit.as_deref())
+                    .or(run.category.as_deref()),
                 options,
                 None,
                 config.reboot.mode,
@@ -561,6 +608,33 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
                 docker::guard(&ctx)?;
             }
             docker::command(&ctx, command)?
+        }
+        Command::Podman {
+            command: PodmanCommand::Units(filter),
+        } => {
+            let mut units = podman::list(&ctx)?;
+            let total = units.units.len();
+            units.units.retain(|row| filter.matches(row));
+            if cli.json {
+                print_json(&units)?;
+            } else {
+                view.podman_units(ctx.err, &units, total);
+                view.send();
+            }
+            return Ok(Outcome::Completed);
+        }
+        Command::Podman {
+            command: PodmanCommand::Unit { command },
+        } => {
+            if let podman::PodmanAction::Show { id } = &command {
+                view.podman_inspection(&ctx, &podman::inspect(&ctx, id)?);
+                view.send();
+                return Ok(Outcome::Completed);
+            }
+            if command.lock_immediately() {
+                cycle::reject_pending(&ctx)?;
+            }
+            podman::command(&ctx, command)?
         }
         Command::SelfManage {
             command: SelfCommand::Update { check },
@@ -698,6 +772,9 @@ fn takes_maintenance_lock(command: &Command) -> bool {
         Command::Docker {
             command: DockerCommand::Stack { command },
         } => command.lock_immediately(),
+        Command::Podman {
+            command: PodmanCommand::Unit { command },
+        } => command.lock_immediately(),
         Command::Cycle { .. }
         | Command::Resume
         | Command::InstallStandalone { .. }
@@ -724,6 +801,7 @@ struct Status {
     schedules: Vec<schedule::Entry>,
     updates: updates::Status,
     docker: Option<docker::StackList>,
+    podman: Option<podman::UnitList>,
     notifications: notify::State,
     legacy_units: Vec<String>,
 }
@@ -745,6 +823,11 @@ fn status(ctx: &Context<'_>) -> AppResult<Status> {
         updates: updates::status(ctx),
         docker: if ctx.module_enabled("docker") {
             Some(docker::list(ctx)?)
+        } else {
+            None
+        },
+        podman: if ctx.module_enabled("podman") {
+            Some(podman::list(ctx)?)
         } else {
             None
         },
@@ -796,6 +879,10 @@ fn write_schemas(directory: &Path) -> AppResult<()> {
         (
             "docker-stacks-v1.json",
             schemars::schema_for!(docker::StackList),
+        ),
+        (
+            "podman-units-v1.json",
+            schemars::schema_for!(podman::UnitList),
         ),
         (
             "provider-request.json",

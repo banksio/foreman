@@ -43,6 +43,12 @@ pub fn available(program: &str) -> bool {
     })
 }
 
+pub struct RunAs {
+    pub uid: u32,
+    pub gid: u32,
+    pub groups: Vec<u32>,
+}
+
 pub fn run(program: &str, args: &[&str], timeout: Duration) -> AppResult<Output> {
     run_env(program, args, timeout, &[])
 }
@@ -53,7 +59,17 @@ pub fn run_env(
     timeout: Duration,
     env: &[(&str, &str)],
 ) -> AppResult<Output> {
-    run_command(program, args, timeout, env, None)
+    run_command(program, args, timeout, env, None, None)
+}
+
+pub fn run_as(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    env: &[(&str, &str)],
+    user: &RunAs,
+) -> AppResult<Output> {
+    run_command(program, args, timeout, env, None, Some(user))
 }
 
 fn apt_progress_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
@@ -70,7 +86,7 @@ pub fn apt_with_progress(
     label: &str,
 ) -> AppResult<Output> {
     let args = apt_progress_args(args);
-    run_command("apt-get", &args, timeout, env, Some(label))
+    run_command("apt-get", &args, timeout, env, Some(label), None)
 }
 
 fn run_command(
@@ -79,6 +95,7 @@ fn run_command(
     timeout: Duration,
     env: &[(&str, &str)],
     progress: Option<&str>,
+    run_as: Option<&RunAs>,
 ) -> AppResult<Output> {
     if interrupted() {
         return Err(Error::failed("Foreman was interrupted"));
@@ -97,19 +114,11 @@ fn run_command(
         .stderr(Stdio::piped())
         .process_group(0);
     let mut writer = None;
+    let mut progress_fd: Option<i32> = None;
     let mut progress = if let Some(label) = progress {
         let (input, output) = UnixStream::pair()?;
         input.set_nonblocking(true)?;
-        let fd = output.as_raw_fd();
-        // Only async-signal-safe operations run after fork and before exec.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        progress_fd = Some(output.as_raw_fd());
         writer = Some(output);
         Some(AptProgress {
             input,
@@ -121,6 +130,44 @@ fn run_command(
     } else {
         None
     };
+    let drop_privs = run_as.map(|user| {
+        let groups: Vec<libc::gid_t> = if user.groups.is_empty() {
+            vec![user.gid as libc::gid_t]
+        } else {
+            user.groups.iter().map(|g| *g as libc::gid_t).collect()
+        };
+        (user.uid as libc::uid_t, user.gid as libc::gid_t, groups)
+    });
+    if progress_fd.is_some() || drop_privs.is_some() {
+        // Only async-signal-safe operations run after fork and before exec.
+        unsafe {
+            command.pre_exec(move || {
+                if let Some(fd) = progress_fd
+                    && (libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0)
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                if let Some((uid, gid, ref groups)) = drop_privs {
+                    let current = libc::geteuid();
+                    if current != uid {
+                        if libc::setgroups(groups.len(), groups.as_ptr()) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        if libc::setgid(gid) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        if libc::setuid(uid) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                    }
+                    if libc::geteuid() != uid || libc::getegid() != gid {
+                        return Err(io::Error::from_raw_os_error(libc::EPERM));
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
     let child = command.spawn();
     drop(writer);
     let mut child = match child {

@@ -191,6 +191,40 @@ impl View {
             }
             self.images(row);
         }
+        for row in array(d, "quadlets") {
+            let result = string(&row["outcome"]);
+            let tone = docker::result_tone(result);
+            self.field(
+                "Unit ID",
+                format!("{} · {}", string(&row["id"]), words(result)),
+                tone,
+            );
+            if (self.term.verbose || tone != Good)
+                && !array(row, "warnings").contains(&row["reason"])
+            {
+                self.field("Reason", string(&row["reason"]), Normal)
+            }
+            if matches!(tone, Caution | Bad)
+                && let Some(id) = row["id"].as_str()
+                && crate::podman::valid_unit_id(id)
+            {
+                self.exact(&format!("foreman podman unit show {id}"));
+            }
+            if let Some(health) = row["health"].as_str() {
+                self.field("Health", words(health), docker::result_tone(health));
+            }
+            if let Some(image) = row["image"].as_str() {
+                self.field("Image", image, Normal);
+            }
+            if self.term.verbose {
+                if let Some(old) = row["old_id"].as_str() {
+                    self.field("Previous ID", old, Normal);
+                }
+                if let Some(new) = row["new_id"].as_str() {
+                    self.field("Candidate ID", new, Normal);
+                }
+            }
+        }
         for action in array(d, "cleanup") {
             self.field("Image cleanup", string(action), Normal)
         }
@@ -202,14 +236,18 @@ impl View {
             && report.outcome == Outcome::Completed
             && (d.get("actions").is_some()
                 || d.get("packages").is_some()
-                || d.get("stacks").is_some());
+                || d.get("stacks").is_some()
+                || d.get("quadlets").is_some());
         let tone = if preview { Info } else { report.outcome.into() };
         let label = if preview {
             "Planned".into()
         } else {
             words(report.outcome.label())
         };
-        let summary = if d.get("stacks").is_some() && array(d, "stacks").len() == 1 {
+        let summary = if d.get("stacks").is_some()
+            && d.get("quadlets").is_none()
+            && array(d, "stacks").len() == 1
+        {
             "Reviewed 1 enrolled Docker stack"
         } else if d.get("filesystems").is_some() {
             "Filesystem usage"
@@ -229,7 +267,7 @@ impl View {
             self.consumers(d, None);
         } else if d.get("actions").is_some() {
             self.packages(d)
-        } else if d.get("stacks").is_some() {
+        } else if d.get("stacks").is_some() || d.get("quadlets").is_some() {
             self.workloads(d)
         } else if let Some(id) = d["project"].as_str() {
             self.field("Stack ID", id, Bold);
@@ -239,6 +277,12 @@ impl View {
             }
             self.heading("Preview changes");
             self.exact(&format!("sudo foreman run compose --stack {id} --dry-run"));
+        } else if let Some(id) = d["unit"].as_str() {
+            self.field("Unit ID", id, Bold);
+            self.field("Quadlet file", string(&d["quadlet_path"]), Normal);
+            self.field("Image", string(&d["image"]), Normal);
+            self.heading("Preview changes");
+            self.exact(&format!("sudo foreman run podman --unit {id} --dry-run"));
         } else if let Some(rows) = d.as_array() {
             for row in rows {
                 self.field("Calendar match", string(row), Info)

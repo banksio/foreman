@@ -8,6 +8,7 @@ export default {
       items: ['maintenance', 'updates', 'schedules', 'notifications'],
     },
     'docker',
+    'podman',
     'migration',
     'recovery',
     {

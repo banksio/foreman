@@ -1,6 +1,6 @@
 use crate::{
-    AppResult, Context, Error, Outcome, Report, cycle, docker, host, notify, process, schedule,
-    store, systemd,
+    AppResult, Context, Error, Outcome, Report, cycle, docker, host, notify, podman, process,
+    schedule, store, systemd,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -416,6 +416,7 @@ pub fn verify_state(ctx: &Context<'_>) -> AppResult<()> {
     notify::status(ctx)?;
     schedule::list(ctx)?;
     docker::validate_update_state(ctx)?;
+    podman::validate_update_state(ctx)?;
     Ok(())
 }
 

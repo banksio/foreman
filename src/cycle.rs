@@ -1,6 +1,6 @@
 use crate::{
     AppResult, Context, Error, Outcome, Report, Step, docker, host, model::RebootMode, notify,
-    process, providers, schedule, store, systemd,
+    podman, process, providers, schedule, store, systemd,
 };
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use schemars::JsonSchema;
@@ -288,6 +288,7 @@ pub fn run(
                 | Step::Updates
                 | Step::Kernels
                 | Step::Compose
+                | Step::Podman
                 | Step::Workloads
                 | Step::Reboot
         );
@@ -309,7 +310,7 @@ pub fn run(
     let mut power_warnings = Vec::new();
     if matches!(
         step,
-        Step::Updates | Step::Kernels | Step::Compose | Step::Workloads
+        Step::Updates | Step::Kernels | Step::Compose | Step::Podman | Step::Workloads
     ) {
         host::power_check(ctx, &mut power_warnings)?;
     }
@@ -338,7 +339,7 @@ pub fn run(
         power_warnings.extend(report.warnings);
         report.warnings = power_warnings;
     }
-    if matches!(step, Step::Compose | Step::Workloads)
+    if matches!(step, Step::Compose | Step::Podman | Step::Workloads)
         && let Err(error) = notify::rollback(ctx, &report)
     {
         ctx.err
@@ -504,19 +505,30 @@ fn full(
             },
             Phase::Kernels => Report::from_result(providers::run(ctx, Step::Kernels, None)),
             Phase::Workloads => {
-                if !ctx.module_enabled("docker") {
-                    if ctx.config.compose.enabled
-                        && ctx.config.modules.get("docker") != Some(&false)
-                        && ctx.module_enabled("linux")
-                        && has_enrollments(ctx)?
-                    {
-                        Report::new(
-                            Outcome::Failed,
-                            "Docker unavailable. Cannot check enrolled services",
-                        )
-                    } else {
-                        Report::new(Outcome::Skipped, "No active workload provider")
-                    }
+                let docker_missing = !ctx.module_enabled("docker")
+                    && ctx.config.compose.enabled
+                    && ctx.config.modules.get("docker") != Some(&false)
+                    && ctx.module_enabled("linux")
+                    && has_enrollments(ctx)?;
+                let podman_missing = !ctx.module_enabled("podman")
+                    && ctx.config.podman.enabled
+                    && ctx.config.modules.get("podman") != Some(&false)
+                    && ctx.module_enabled("linux")
+                    && ctx.module_enabled("systemd")
+                    && podman::has_enrollments(ctx)?;
+                let active = providers::active_workloads(ctx);
+                if docker_missing || podman_missing {
+                    let message = match (docker_missing, podman_missing) {
+                        (true, true) => {
+                            "Docker and Podman unavailable. Cannot check enrolled workloads"
+                        }
+                        (true, false) => "Docker unavailable. Cannot check enrolled services",
+                        (false, true) => "Podman unavailable. Cannot check enrolled Quadlets",
+                        (false, false) => unreachable!(),
+                    };
+                    Report::new(Outcome::Failed, message)
+                } else if active.is_empty() {
+                    Report::new(Outcome::Skipped, "No active workload provider")
                 } else if let Err(error) = workload_ready(ctx, &cycle) {
                     Report::new(error.outcome, error.message)
                 } else {
@@ -632,13 +644,19 @@ fn workload_ready(ctx: &Context<'_>, cycle: &Cycle) -> AppResult<()> {
     if let Some(upgrade) = cycle.reports.get("upgrade") {
         if upgrade.outcome == Outcome::Failed {
             let audit = process::run("dpkg", &["--audit"], Duration::from_secs(20))?;
-            if !audit.success || !audit.stdout.trim().is_empty() || !docker::ready() {
-                return Err(Error::blocked(
-                    "Package recovery or Docker readiness check failed",
-                ));
+            let docker_ok = !ctx.module_enabled("docker") || docker::ready();
+            if !audit.success || !audit.stdout.trim().is_empty() || !docker_ok {
+                return Err(Error::blocked(if ctx.module_enabled("docker") {
+                    "Package recovery or Docker readiness check failed"
+                } else {
+                    "Package recovery check failed"
+                }));
             }
         }
-        if cycle.handoff.is_none() && upgrade.details["docker_updated"].as_bool() == Some(true) {
+        if ctx.module_enabled("docker")
+            && cycle.handoff.is_none()
+            && upgrade.details["docker_updated"].as_bool() == Some(true)
+        {
             return wait_for_docker(ctx);
         }
     }

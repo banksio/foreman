@@ -14,8 +14,9 @@ Run `foreman --help` for the global options and a command with `--help` for its 
 | `foreman run upgrade` | Check prerequisites and upgrade host packages. |
 | `foreman run reboot` | Apply the reboot policy to a standalone reboot request. |
 | `foreman run kernels` | Review and clean up eligible old kernels. |
-| `foreman run workloads` | Run eligible workload providers. |
+| `foreman run workloads` | Run eligible workload providers (`docker`, `podman`, or both in sequence). |
 | `foreman run compose [--stack ID]` | Run Compose maintenance for eligible projects or a single enrollment. |
+| `foreman run podman [--unit ID]` | Run Podman Quadlet maintenance for eligible units or a single enrollment. |
 | `foreman run disk` | Report filesystem and directory usage. |
 | `foreman cycle abort` | Close an inactive pending cycle. |
 | `foreman status [--json]` | Inspect host, provider, disk, reboot, and recent run information. |
@@ -29,6 +30,8 @@ Run `foreman --help` for the global options and a command with `--help` for its 
 | `sudo foreman docker stack policy ID` | Change update, health and notification settings. |
 | `sudo foreman docker stack rollback ID` | Review restoration. Add `--confirm ID` to restore. |
 | `foreman docker stack` | Use `enroll`, `show`, `enable`, `disable`, `retry` or `unenroll` for one project. Use `show` for discovered projects too. |
+| `foreman podman units` | Discover rootful and rootless [Podman Quadlets](./podman.md) and list enrollments. |
+| `foreman podman unit` | Use `show`, `enroll`, `policy`, `enable`, `disable`, `retry`, or `unenroll` for one Quadlet unit ID (`root/<name>` or `<user>/<name>`). |
 | `foreman modules list` | Inspect installed providers. Use `modules enable` or `modules disable` to change activation where supported. |
 | `foreman self version`, `foreman --version` | Print the installed binary's version. |
 | `foreman self update [--check]` | Check or install the latest signed stable release for a standalone installation. Updating requires root. Existing Debian installations can switch to standalone with `install.sh --migrate-deb`. |
@@ -38,12 +41,12 @@ Use `--dry-run` with `run` to preview. The mutually exclusive `--no-reboot` and 
 ## Reading the output
 
 - `foreman status` summarises the host. Use `foreman status --verbose` for recorded phases, provider selection and detailed inventories.
-- Use **STACK ID** with `foreman docker stack show ID`, **SCHEDULE NAME** with `foreman schedule show NAME` and **MODULE ID** with `sudo foreman modules enable ID`.
+- Use **STACK ID** with `foreman docker stack show ID`, **UNIT ID** with `foreman podman unit show ID`, **SCHEDULE NAME** with `foreman schedule show NAME` and **MODULE ID** with `sudo foreman modules enable ID`.
 - Lists adapt to the terminal. Wider windows show more columns. A middle ellipsis shortens paths. Use `--no-truncate` for complete values, including directories on narrow terminals.
 - Green indicates success or enrollment, cyan marks information, yellow calls for attention and red marks failures or critical conditions. Read the labels for the exact state. Explicit colour settings override the environment. In auto mode, nonempty `NO_COLOR` takes precedence over `FORCE_COLOR`.
 - Redirected human output keeps full paths. Progress and diagnostics use standard error. Use JSON for scripts that need stable field names.
 
-Choose one of `--managed`, `--in-place`, `--enrolled`, `--unenrolled` or `--attention` on `docker stacks`. Filters also work with `--json`. [Reading the inventory](./docker.md#find-a-stack-id)
+Choose one of `--managed`, `--in-place`, `--enrolled`, `--unenrolled` or `--attention` on `docker stacks`, or one of `--enrolled`, `--unenrolled` or `--attention` on `podman units`. Filters also work with `--json`. [Reading the Docker inventory](./docker.md#find-a-stack-id) · [Podman Quadlets](./podman.md#find-a-unit-id)
 
 ## Exit codes
 
@@ -65,6 +68,7 @@ foreman status --json
 foreman updates status --json
 foreman schedule list --json
 foreman docker stacks --json
+foreman podman units --json
 foreman modules list --json
 ```
 

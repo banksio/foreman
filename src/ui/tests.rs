@@ -310,6 +310,7 @@ fn cycle_and_storage_states_are_distinct() {
                 providers: vec![],
                 schedules: vec![],
                 docker: Some(list()),
+                podman: None,
                 notifications: serde_json::from_value(
                     json!({"schema_version":1,"stale_queued":false,
                     "events":[{"kind":"heartbeat","at":now,"delivered":false,"attempts":1}]}),
@@ -373,7 +374,7 @@ fn schedule_states_and_times_are_explicit() {
 #[test]
 fn compose_preview_exposes_image_and_cleanup_details() {
     fixture(|ctx| {
-        let preview=Report::new(Outcome::Completed,"Reviewed stack").detail(json!({
+        let preview = Report::new(Outcome::Completed, "Reviewed stack").detail(json!({
             "stacks":[{"id":"caddy","outcome":"would_change","reason":"New image",
                 "changes":[{"service":"web","reference":"image","old_version":"1","new_version":"2"}]}],
             "cleanup":["Would review unused images"]
@@ -389,6 +390,118 @@ fn compose_preview_exposes_image_and_cleanup_details() {
         ] {
             assert!(v.text.contains(text));
         }
+    });
+}
+
+#[test]
+fn podman_inventory_fits_all_widths_and_combines_workload_reports() {
+    use crate::{
+        PodmanFilter,
+        podman::{PodmanMode, UnitList, UnitStatus},
+    };
+    let ansi = regex::Regex::new("\x1b\\[[0-9;]*m").unwrap();
+    let unit =
+        |id: &str, scope: &str, name: &str, eligibility: &'static str, enrolled: bool| UnitStatus {
+            id: id.into(),
+            scope: scope.into(),
+            name: name.into(),
+            service_unit: format!("{name}.service"),
+            container_name: name.into(),
+            quadlet_path: Some(
+                format!("/home/{scope}/.config/containers/systemd/{name}.container").into(),
+            ),
+            image: Some("ghcr.io/home-assistant/home-assistant:stable".into()),
+            local_image: false,
+            auto_update_label: Some("registry".into()),
+            mode: if enrolled { "enrolled" } else { "unenrolled" },
+            update_policy: if enrolled { "automatic" } else { "none" },
+            enrolled,
+            enabled: enrolled,
+            monitoring: enrolled,
+            health: "healthy".into(),
+            eligibility,
+            reason: None,
+            warnings: vec![],
+            last_checked: None,
+            last_result: None,
+            recovery_pending: eligibility == "recovery_pending",
+        };
+    let units = UnitList {
+        schema_version: 1,
+        mode: PodmanMode::Managed,
+        discovery_error: None,
+        units: vec![
+            unit("chromebook/caddy", "chromebook", "caddy", "eligible", true),
+            unit(
+                "chromebook/homeassistant",
+                "chromebook",
+                "homeassistant",
+                "config_drift",
+                true,
+            ),
+            unit(
+                "root/watchtower",
+                "root",
+                "watchtower",
+                "not_enrolled",
+                false,
+            ),
+        ],
+    };
+    for width in WIDTHS {
+        let mut term = terminal(width);
+        let mut plain_view = View::new(term);
+        plain_view.podman_units(term, &units, units.units.len());
+        fits(&plain_view.text, width);
+        assert!(plain_view.text.contains("UNIT ID"));
+        if width >= 60 {
+            assert!(
+                plain_view
+                    .text
+                    .contains("foreman podman unit show chromebook/homeassistant")
+            );
+        }
+        term.color = true;
+        let mut color_view = View::new(term);
+        color_view.podman_units(term, &units, units.units.len());
+        assert_eq!(ansi.replace_all(&color_view.text, ""), plain_view.text);
+    }
+
+    let attention = PodmanFilter {
+        attention: true,
+        ..Default::default()
+    };
+    let enrolled = PodmanFilter {
+        enrolled: true,
+        ..Default::default()
+    };
+    assert!(attention.matches(&units.units[1]));
+    assert!(!attention.matches(&units.units[0]));
+    assert!(enrolled.matches(&units.units[0]));
+    assert!(!enrolled.matches(&units.units[2]));
+
+    fixture(|ctx| {
+        let combined = Report::new(
+            Outcome::Completed,
+            "docker: Reviewed 1 enrolled Docker stack; podman: Would update 1 Podman Quadlet(s) (managed mode)",
+        )
+        .detail(json!({
+            "stacks": [{"id": "web", "outcome": "current", "reason": "Current"}],
+            "quadlets": [{
+                "id": "chromebook/caddy",
+                "outcome": "would_change",
+                "reason": "Newer image available",
+                "health": "healthy",
+                "image": "docker.io/library/caddy:2-alpine"
+            }],
+            "cleanup": []
+        }));
+        let mut v = View::new(ctx.out);
+        v.report(ctx, Some("workloads"), &combined);
+        assert!(v.text.contains("Planned"));
+        assert!(v.text.contains("Stack ID"));
+        assert!(v.text.contains("Unit ID"));
+        assert!(v.text.contains("chromebook/caddy"));
     });
 }
 
