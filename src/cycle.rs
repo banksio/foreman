@@ -705,7 +705,7 @@ fn reboot(
         }
         return Ok(report);
     }
-    host::reboot_safety(ctx)?;
+    let safety_warnings = host::reboot_safety(ctx)?;
     let now = Utc::now();
     let path = ctx.paths.observation(REBOOT);
     if let Some(record) = store::read_json::<RebootRecord>(&path)? {
@@ -735,6 +735,7 @@ fn reboot(
                 ctx.config.reboot.window
             ),
         );
+        report.warnings.extend(safety_warnings);
         if !ctx.dry_run
             && cycle.is_some()
             && let Some((start, _)) = ctx.config.reboot.bounds()?
@@ -748,10 +749,12 @@ fn reboot(
     }
 
     if ctx.dry_run {
-        return Ok(Report::new(
+        let mut report = Report::new(
             Outcome::Unchanged,
             format!("Would request reboot: {}", observation.reason),
-        ));
+        );
+        report.warnings.extend(safety_warnings);
+        return Ok(report);
     }
 
     let mut watchdog_warning = None;
@@ -787,6 +790,7 @@ fn reboot(
         Outcome::Completed,
         format!("Reboot handed off to systemd: {}", observation.reason),
     );
+    report.warnings.extend(safety_warnings);
     report.warnings.extend(watchdog_warning);
     Ok(report)
 }

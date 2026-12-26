@@ -391,3 +391,30 @@ fn compose_preview_exposes_image_and_cleanup_details() {
         }
     });
 }
+
+#[test]
+fn failure_stderr_details_show_only_in_verbose_output() {
+    fixture(|ctx| {
+        let report = Report::new(
+            Outcome::Failed,
+            "APT kernel purge failed. Review /var/log/apt/term.log. E: Unable to locate package foo",
+        )
+        .detail(json!({
+            "stderr": [
+                "Reading package lists...",
+                "E: Unable to locate package foo"
+            ]
+        }));
+        let mut quiet = View::new(terminal(80));
+        quiet.report(ctx, Some("kernels"), &report);
+        assert!(quiet.text.contains("Unable to locate package foo"));
+        assert!(!quiet.text.contains("Error output"));
+        let mut verbose = View::new(Terminal {
+            verbose: true,
+            ..terminal(80)
+        });
+        verbose.report(ctx, Some("kernels"), &report);
+        assert!(verbose.text.contains("Error output"));
+        assert!(verbose.text.contains("Reading package lists..."));
+    });
+}

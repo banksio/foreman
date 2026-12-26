@@ -3,14 +3,19 @@ pub(crate) use apt::automation::Apt;
 mod kernel;
 
 use crate::{AppResult, Context, Error, Outcome, Report, process};
+use regex::Regex;
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::CString,
     fs,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    },
     path::Path,
+    sync::LazyLock,
     thread,
     time::{Duration, Instant},
 };
@@ -408,11 +413,212 @@ pub fn reboot_clock_safety(ctx: &Context<'_>) -> AppResult<()> {
     )
 }
 
-pub fn reboot_safety(ctx: &Context<'_>) -> AppResult<()> {
+const STDERR_TAIL_LINES: usize = 8;
+const STDERR_LINE_LIMIT: usize = 240;
+const STDERR_SUMMARY_LIMIT: usize = 160;
+
+pub(crate) fn redact_urls(text: &str) -> String {
+    static URL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s'"]+"#)
+            .expect("valid repository URL expression")
+    });
+    URL.replace_all(text, |caps: &regex::Captures<'_>| {
+        let authority = caps[0].split_once("://").map_or("", |(_, right)| {
+            right
+                .split('/')
+                .next()
+                .unwrap_or_default()
+                .rsplit('@')
+                .next()
+                .unwrap_or_default()
+        });
+        format!("{}{authority}", &caps[1])
+    })
+    .into_owned()
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let mut shortened: String = prefix.chars().take(max_chars.saturating_sub(1)).collect();
+        shortened.push('…');
+        shortened
+    } else {
+        prefix
+    }
+}
+
+pub(crate) fn stderr_tail(stderr: &str) -> Vec<String> {
+    static ANSI: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").expect("valid ANSI CSI expression")
+    });
+    let mut lines: Vec<String> = stderr
+        .lines()
+        .map(|line| {
+            let stripped = ANSI.replace_all(line, "");
+            crate::ui::literal(&stripped.replace(['\t', '\r'], " "))
+        })
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.len() > STDERR_TAIL_LINES {
+        lines.drain(..lines.len() - STDERR_TAIL_LINES);
+    }
+    lines
+        .into_iter()
+        .map(|line| truncate_chars(&redact_urls(&line), STDERR_LINE_LIMIT))
+        .collect()
+}
+
+pub(crate) fn error_with_stderr(outcome: Outcome, summary: &str, stderr: &str) -> Error {
+    let tail = stderr_tail(stderr);
+    let message = match tail.last() {
+        Some(last) => {
+            let concise = truncate_chars(last, STDERR_SUMMARY_LIMIT);
+            if summary.ends_with('.') {
+                format!("{summary} {concise}")
+            } else {
+                format!("{summary}: {concise}")
+            }
+        }
+        None => summary.to_owned(),
+    };
+    let error = Error {
+        outcome,
+        message,
+        details: serde_json::Value::Null,
+    };
+    if tail.is_empty() {
+        error
+    } else {
+        error.detail(serde_json::json!({ "stderr": tail }))
+    }
+}
+
+fn missing_run_sshd(stderr: &str) -> bool {
+    stderr.contains("Missing privilege separation directory") && stderr.contains("/run/sshd")
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SshdFallback {
+    CreateAndRetry,
+    WarnDryRun,
+    Fail,
+}
+
+fn sshd_fallback(
+    stderr: &str,
+    socket_active_or_enabled: bool,
+    service_inactive: bool,
+    dry_run: bool,
+    root: bool,
+) -> SshdFallback {
+    if !missing_run_sshd(stderr) || !socket_active_or_enabled || !service_inactive {
+        return SshdFallback::Fail;
+    }
+    if dry_run || !root {
+        SshdFallback::WarnDryRun
+    } else {
+        SshdFallback::CreateAndRetry
+    }
+}
+
+fn unit_active_state(unit: &str) -> Option<String> {
+    command_text(
+        "systemctl",
+        &["show", "-p", "ActiveState", "--value", "--", unit],
+    )
+}
+
+fn ensure_run_sshd() -> AppResult<()> {
+    let parent = Path::new("/run");
+    let parent_meta = fs::symlink_metadata(parent)?;
+    if !parent_meta.is_dir() || parent_meta.uid() != 0 || parent_meta.mode() & 0o022 != 0 {
+        return Err(Error::blocked("Untrusted /run directory"));
+    }
+    let path = Path::new("/run/sshd");
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.is_dir() || meta.uid() != 0 {
+                return Err(Error::blocked(
+                    "/run/sshd exists and is not a root-owned directory",
+                ));
+            }
+            return Ok(());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    match fs::DirBuilder::new().mode(0o755).create(path) {
+        Ok(()) => {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let meta = fs::symlink_metadata(path)?;
+            if !meta.is_dir() || meta.uid() != 0 {
+                return Err(Error::blocked(
+                    "/run/sshd exists and is not a root-owned directory",
+                ));
+            }
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn validate_sshd(ctx: &Context<'_>, warnings: &mut Vec<String>) -> AppResult<()> {
+    if !process::available("sshd") {
+        return Ok(());
+    }
+    let result = process::run("sshd", &["-t"], READ_TIMEOUT)?;
+    if result.success {
+        return Ok(());
+    }
+    let socket_ready = unit_active_state("ssh.socket").as_deref() == Some("active")
+        || enabled_at_boot("ssh.socket");
+    let service_inactive = unit_active_state("ssh.service").as_deref() == Some("inactive");
+    match sshd_fallback(
+        &result.stderr,
+        socket_ready,
+        service_inactive,
+        ctx.dry_run,
+        crate::is_root(),
+    ) {
+        SshdFallback::WarnDryRun => {
+            warnings.push(
+                "Skipped sshd -t validation because /run/sshd is absent while ssh.socket is waiting for connections; apply mode creates /run/sshd to validate sshd_config".into(),
+            );
+            Ok(())
+        }
+        SshdFallback::CreateAndRetry => {
+            ensure_run_sshd()?;
+            let retry = process::run("sshd", &["-t"], READ_TIMEOUT)?;
+            if retry.success {
+                Ok(())
+            } else {
+                Err(error_with_stderr(
+                    Outcome::Blocked,
+                    "sshd configuration failed validation",
+                    &retry.stderr,
+                ))
+            }
+        }
+        SshdFallback::Fail => Err(error_with_stderr(
+            Outcome::Blocked,
+            "sshd configuration failed validation",
+            &result.stderr,
+        )),
+    }
+}
+
+pub fn reboot_safety(ctx: &Context<'_>) -> AppResult<Vec<String>> {
     if !ctx.host.systemd {
         return Err(Error::blocked("Reboot requires a running systemd host"));
     }
-    pi_power(ctx, &mut Vec::new())?;
+    let mut warnings = Vec::new();
+    pi_power(ctx, &mut warnings)?;
     reboot_clock_safety(ctx)?;
     for service in &ctx.config.reboot.watch_services {
         if !valid_unit(service) {
@@ -426,10 +632,8 @@ pub fn reboot_safety(ctx: &Context<'_>) -> AppResult<()> {
             return Err(Error::blocked(format!("{service} is not enabled at boot")));
         }
     }
-    if process::available("sshd") && !process::run("sshd", &["-t"], READ_TIMEOUT)?.success {
-        return Err(Error::blocked("sshd configuration failed validation"));
-    }
-    Ok(())
+    validate_sshd(ctx, &mut warnings)?;
+    Ok(warnings)
 }
 
 fn enabled_at_boot(unit: &str) -> bool {
@@ -690,5 +894,64 @@ mod tests {
         assert_eq!(usage_percent(849, 151), 85);
         assert_eq!(usage_percent(u64::MAX, u64::MAX), 50);
         assert_eq!(usage_percent(0, 0), 0);
+    }
+
+    #[test]
+    fn sshd_privsep_fallback_respects_socket_activation_and_dry_run() {
+        let missing = "Missing privilege separation directory: /run/sshd\n";
+        assert_eq!(
+            sshd_fallback(missing, true, true, false, true),
+            SshdFallback::CreateAndRetry
+        );
+        assert_eq!(
+            sshd_fallback(missing, true, true, true, true),
+            SshdFallback::WarnDryRun
+        );
+        assert_eq!(
+            sshd_fallback(missing, true, true, false, false),
+            SshdFallback::WarnDryRun
+        );
+        assert_eq!(
+            sshd_fallback(missing, false, true, false, true),
+            SshdFallback::Fail
+        );
+        assert_eq!(
+            sshd_fallback(missing, true, false, false, true),
+            SshdFallback::Fail
+        );
+        assert_eq!(
+            sshd_fallback(
+                "/etc/ssh/sshd_config line 4: Bad configuration option",
+                true,
+                true,
+                false,
+                true
+            ),
+            SshdFallback::Fail
+        );
+    }
+
+    #[test]
+    fn stderr_tail_caps_lines_redacts_urls_and_attaches_to_reports() {
+        let raw = (1..=12)
+            .map(|i| format!("line {i} https://user:secret@mirror.example/private/path?token=1"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let raw = format!("\n\x1b[31m{raw}\x1b[0m\n   \n");
+        let error = error_with_stderr(
+            Outcome::Failed,
+            "APT kernel purge failed. Review /var/log/apt/term.log.",
+            &raw,
+        );
+        assert!(error.message.starts_with(
+            "APT kernel purge failed. Review /var/log/apt/term.log. line 12 https://mirror.example"
+        ));
+        assert!(!error.message.contains("secret"));
+        assert!(!error.message.contains("token"));
+        let report = Report::from_result(Err(error));
+        let lines = report.details["stderr"].as_array().unwrap();
+        assert_eq!(lines.len(), STDERR_TAIL_LINES);
+        assert_eq!(lines[0], "line 5 https://mirror.example");
+        assert_eq!(lines[7], "line 12 https://mirror.example");
     }
 }
