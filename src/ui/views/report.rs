@@ -253,6 +253,11 @@ impl View {
                 }
             }
         }
+        if self.term.verbose {
+            for line in array(d, "stderr") {
+                self.field("Error output", string(line), Normal)
+            }
+        }
         if phase.is_none() {
             self.guidance(report.outcome)
         }

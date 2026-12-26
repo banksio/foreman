@@ -11,6 +11,7 @@ pub type AppResult<T> = Result<T, Error>;
 pub struct Error {
     pub outcome: Outcome,
     pub message: String,
+    pub details: Value,
 }
 
 impl Error {
@@ -18,6 +19,7 @@ impl Error {
         Self {
             outcome: Outcome::Failed,
             message: message.into(),
+            details: Value::Null,
         }
     }
 
@@ -25,6 +27,7 @@ impl Error {
         Self {
             outcome: Outcome::Blocked,
             message: message.into(),
+            details: Value::Null,
         }
     }
 
@@ -32,6 +35,7 @@ impl Error {
         Self {
             outcome: Outcome::Invalid,
             message: message.into(),
+            details: Value::Null,
         }
     }
 
@@ -39,7 +43,15 @@ impl Error {
         Self {
             outcome: Outcome::Busy,
             message: message.into(),
+            details: Value::Null,
         }
+    }
+
+    pub fn detail(mut self, details: impl Serialize) -> Self {
+        if let Ok(value) = serde_json::to_value(details) {
+            self.details = value;
+        }
+        self
     }
 }
 
@@ -134,7 +146,11 @@ impl Report {
     }
 
     pub fn from_result(result: AppResult<Self>) -> Self {
-        result.unwrap_or_else(|error| Self::new(error.outcome, error.message))
+        result.unwrap_or_else(|error| {
+            let mut report = Self::new(error.outcome, error.message);
+            report.details = error.details;
+            report
+        })
     }
 }
 

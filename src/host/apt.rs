@@ -13,7 +13,9 @@ use std::{
 };
 
 pub(crate) mod automation;
-use super::{BOOT, MIB, enforce_space, filesystem, record_kernel_upgrade};
+use super::{
+    BOOT, MIB, enforce_space, error_with_stderr, filesystem, record_kernel_upgrade, redact_urls,
+};
 
 const APT_ENV: &[(&str, &str)] = &[
     ("DEBIAN_FRONTEND", "noninteractive"),
@@ -303,31 +305,13 @@ fn refresh(progress: bool, scheduled: bool) -> AppResult<()> {
                 redact_urls(detail)
             )));
         }
-        return Err(Error::failed(
+        return Err(super::error_with_stderr(
+            Outcome::Failed,
             "APT index refresh failed. Review the repositories with apt-get update.",
+            &result.stderr,
         ));
     }
     unreachable!("bounded refresh loop returns on its final attempt")
-}
-
-fn redact_urls(text: &str) -> String {
-    static URL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s'"]+"#)
-            .expect("valid repository URL expression")
-    });
-    URL.replace_all(text, |caps: &regex::Captures<'_>| {
-        let authority = caps[0].split_once("://").map_or("", |(_, right)| {
-            right
-                .split('/')
-                .next()
-                .unwrap_or_default()
-                .rsplit('@')
-                .next()
-                .unwrap_or_default()
-        });
-        format!("{}{authority}", &caps[1])
-    })
-    .into_owned()
 }
 
 fn audit() -> AppResult<bool> {
@@ -355,8 +339,10 @@ fn recover() -> AppResult<()> {
         APT_ENV,
     )?;
     if !result.success || audit()? {
-        return Err(Error::failed(
+        return Err(super::error_with_stderr(
+            Outcome::Failed,
             "Package recovery failed. Review dpkg --audit before retrying.",
+            &result.stderr,
         ));
     }
     Ok(())
@@ -420,8 +406,10 @@ fn simulate(command: &[&str], inventory: &Inventory, native: &str) -> AppResult<
     args.extend_from_slice(command);
     let result = apt(&args, 180)?;
     if !result.success {
-        return Err(Error::blocked(
+        return Err(super::error_with_stderr(
+            Outcome::Blocked,
             "The APT simulation failed. Inspect the plan with apt-get -s.",
+            &result.stderr,
         ));
     }
     parse_simulation(&result.stdout, inventory, native)
@@ -861,8 +849,10 @@ fn upgrade_with_retry(ctx: &Context<'_>, scheduled: bool) -> AppResult<Report> {
                     warnings.push("Recovered dpkg after the first upgrade attempt and rebuilt the transaction".into());
                     continue;
                 }
-                return Err(Error::failed(
+                return Err(error_with_stderr(
+                    Outcome::Failed,
                     "APT full-upgrade failed. Review /var/log/apt/term.log and dpkg --audit.",
+                    &result.stderr,
                 ));
             }
             if audit()? {
@@ -937,8 +927,10 @@ pub(super) fn guarded_purge(targets: &[String], ctx: &Context<'_>) -> AppResult<
                     "The live kernel purge diverged from its validated simulation",
                 ));
             }
-            return Err(Error::failed(
+            return Err(error_with_stderr(
+                Outcome::Failed,
                 "APT kernel purge failed. Review /var/log/apt/term.log.",
+                &result.stderr,
             ));
         }
         if audit()? {

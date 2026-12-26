@@ -211,8 +211,10 @@ impl Provider for Apt {
             {
                 return Err(Error::busy("Package manager busy"));
             }
-            return Err(Error::failed(
+            return Err(crate::host::error_with_stderr(
+                Outcome::Failed,
                 "Automatic updates failed. Review /var/log/unattended-upgrades/",
+                &result.stderr,
             ));
         }
         if audit()? {
