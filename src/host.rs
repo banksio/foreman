@@ -13,11 +13,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{CStr, CString, OsString},
     fs,
+    net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
         fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     },
     path::{Path, PathBuf},
+    str::FromStr,
     sync::LazyLock,
     thread,
     time::{Duration, Instant},
@@ -26,7 +28,7 @@ use std::{
 pub use apt::{upgrade, verify_apt_plan};
 pub use kernel::kernels;
 pub use luks::available as luks_available;
-pub use power::{available as power_available, check as power_check};
+pub use power::available as power_available;
 pub use storage::available as storage_health_available;
 
 const MIB: u64 = 1024 * 1024;
@@ -70,6 +72,9 @@ pub(crate) fn lookup_user(user: &str) -> Option<UserInfo> {
                 &mut result,
             )
         };
+        if rc == libc::EINTR {
+            continue;
+        }
         if rc == libc::ERANGE && buf.len() < 65536 {
             buf.resize(buf.len() * 2, 0);
             continue;
@@ -78,6 +83,9 @@ pub(crate) fn lookup_user(user: &str) -> Option<UserInfo> {
             return None;
         }
         let entry = unsafe { pwd.assume_init() };
+        if entry.pw_dir.is_null() {
+            return None;
+        }
         let home_bytes = unsafe { CStr::from_ptr(entry.pw_dir) }.to_bytes().to_vec();
         return Some(UserInfo {
             name: user.to_owned(),
@@ -133,7 +141,9 @@ fn detect_profile(
 
 impl Host {
     pub fn detect() -> Self {
-        let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+        let release = fs::read_to_string("/etc/os-release")
+            .or_else(|_| fs::read_to_string("/usr/lib/os-release"))
+            .unwrap_or_default();
         let keys: BTreeMap<_, _> = release
             .lines()
             .filter_map(|line| line.split_once('='))
@@ -212,6 +222,11 @@ fn pi_power(ctx: &Context<'_>, warnings: &mut Vec<String>) -> AppResult<()> {
     }
 }
 
+pub fn check_power(ctx: &Context<'_>, warnings: &mut Vec<String>) -> AppResult<()> {
+    pi_power(ctx, warnings)?;
+    power::check(ctx, warnings)
+}
+
 fn synchronized() -> Option<bool> {
     if !process::available("timedatectl") {
         return None;
@@ -231,6 +246,9 @@ fn clock_safety(ctx: &Context<'_>, wait: Duration) -> AppResult<()> {
     }
     let deadline = Instant::now() + wait;
     loop {
+        if process::interrupted() {
+            return Err(Error::failed("Foreman was interrupted"));
+        }
         match synchronized() {
             Some(true) => return Ok(()),
             None if !pi_profile(ctx) && !ctx.host.systemd => return Ok(()),
@@ -239,7 +257,9 @@ fn clock_safety(ctx: &Context<'_>, wait: Duration) -> AppResult<()> {
                     "Cannot verify that the system clock is synchronized",
                 ));
             }
-            _ => thread::sleep(Duration::from_secs(2).min(deadline - Instant::now())),
+            _ => thread::sleep(
+                Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
+            ),
         }
     }
 }
@@ -252,22 +272,26 @@ struct Endpoint {
 
 fn endpoint(input: &str, default_port: u16) -> Option<Endpoint> {
     let authority = input.split('/').next()?.rsplit('@').next()?;
-    let (host, port) = if let Some(ipv6) = authority.strip_prefix('[') {
+    let (host, port, is_ipv6) = if let Some(ipv6) = authority.strip_prefix('[') {
         let (host, suffix) = ipv6.split_once(']')?;
         let port = if suffix.is_empty() {
             default_port
         } else {
             suffix.strip_prefix(':')?.parse().ok()?
         };
-        (host, port)
+        (host, port, true)
+    } else if Ipv6Addr::from_str(authority).is_ok() {
+        (authority, default_port, true)
     } else if let Some((host, port)) = authority.rsplit_once(':') {
-        (host, port.parse().ok()?)
+        (host, port.parse().ok()?, false)
     } else {
-        (authority, default_port)
+        (authority, default_port, false)
     };
     if host.is_empty()
         || port == 0
         || host.starts_with('-')
+        || (!is_ipv6 && host.contains(':'))
+        || (is_ipv6 && Ipv6Addr::from_str(host).is_err())
         || !host
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b".:-_".contains(&byte))
@@ -315,15 +339,18 @@ fn endpoints(ctx: &Context<'_>) -> AppResult<BTreeSet<Endpoint>> {
         .map(str::trim)
         .filter(|line| !line.is_empty())
     {
-        if repository.starts_with("file:") || repository.starts_with("copy:") {
+        if repository.starts_with("file:")
+            || repository.starts_with("copy:")
+            || repository.starts_with("cdrom:")
+        {
             continue;
         }
         let (scheme, address) = repository
             .split_once("://")
             .ok_or_else(|| Error::blocked("APT repository transport could not be checked"))?;
         let port = match scheme {
-            "http" => 80,
-            "https" => 443,
+            "http" | "mirror+http" => 80,
+            "https" | "mirror+https" => 443,
             "ftp" => 21,
             _ => {
                 return Err(Error::blocked(
@@ -338,31 +365,59 @@ fn endpoints(ctx: &Context<'_>) -> AppResult<BTreeSet<Endpoint>> {
     Ok(targets)
 }
 
+fn interleave_addrs(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let (mut v6, mut v4): (Vec<_>, Vec<_>) = addrs.into_iter().partition(SocketAddr::is_ipv6);
+    v6.reverse();
+    v4.reverse();
+    let mut ordered = Vec::with_capacity(v6.len() + v4.len());
+    while !v6.is_empty() || !v4.is_empty() {
+        if let Some(addr) = v4.pop() {
+            ordered.push(addr);
+        }
+        if let Some(addr) = v6.pop() {
+            ordered.push(addr);
+        }
+    }
+    ordered
+}
+
+fn probe_endpoint(target: &Endpoint) -> bool {
+    let Ok(addrs) = (target.host.as_str(), target.port).to_socket_addrs() else {
+        return false;
+    };
+    for addr in interleave_addrs(addrs.collect()).into_iter().take(4) {
+        if process::interrupted() {
+            return false;
+        }
+        if TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 fn network_safety(ctx: &Context<'_>, wait: Duration) -> AppResult<()> {
     let targets = endpoints(ctx)?;
-    if !targets.is_empty() && !process::available("nc") {
-        return Err(Error::blocked(
-            "Repository reachability requires a netcat TCP probe",
-        ));
-    }
     let deadline = Instant::now() + wait;
     let mut unreachable = Vec::new();
     for target in targets {
-        let port = target.port.to_string();
         loop {
-            let result = process::run(
-                "nc",
-                &["-z", "-w", "5", &target.host, &port],
-                Duration::from_secs(7),
-            );
-            if result.is_ok_and(|status| status.success) {
+            if process::interrupted() {
+                return Err(Error::failed("Foreman was interrupted"));
+            }
+            if probe_endpoint(&target) {
                 break;
+            }
+            if process::interrupted() {
+                return Err(Error::failed("Foreman was interrupted"));
             }
             if Instant::now() >= deadline {
                 unreachable.push(format!("{}:{}", target.host, target.port));
                 break;
             }
-            thread::sleep(Duration::from_secs(2).min(deadline - Instant::now()));
+            thread::sleep(
+                Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
+            );
         }
     }
     if unreachable.is_empty() {
@@ -387,26 +442,31 @@ pub fn preflight(ctx: &Context<'_>) -> AppResult<Report> {
         }
     }
     warnings.extend(crate::updates::warnings(ctx));
-    pi_power(ctx, &mut warnings)?;
-    power::check(ctx, &mut warnings)?;
+    check_power(ctx, &mut warnings)?;
     storage::check(ctx, &mut warnings)?;
     luks::preflight(ctx, &mut warnings)?;
     clock_safety(ctx, Duration::ZERO)?;
     network_safety(ctx, Duration::ZERO)?;
     let required = ctx.config.preflight.min_free_mb.saturating_mul(MIB);
     let mut root = filesystem("/")?;
+    let mut cache_hint = false;
     if root.free_bytes < required && ctx.host.is_debian() {
         if ctx.dry_run {
-            warnings.push(
-                "An APT cache clean may make enough space. Preview leaves the cache intact.".into(),
-            );
+            cache_hint = true;
         } else {
             apt::clean(ctx)?;
             root = filesystem("/")?;
         }
     }
     let root_device = root.device;
-    enforce_space("/", root, required)?;
+    if let Err(mut err) = enforce_space("/", root, required) {
+        if cache_hint {
+            err.message.push_str(
+                ". An APT cache clean may make enough space. Preview leaves the cache intact.",
+            );
+        }
+        return Err(err);
+    }
     let boot_required = ctx.config.preflight.min_free_boot_mb.saturating_mul(MIB);
     let mut checked_devices = BTreeSet::from([root_device]);
     if pi_profile(ctx) && Path::new(BOOT).is_dir() {
@@ -517,7 +577,7 @@ pub(crate) fn redact_urls(text: &str) -> String {
     URL.replace_all(text, |caps: &regex::Captures<'_>| {
         let authority = caps[0].split_once("://").map_or("", |(_, right)| {
             right
-                .split('/')
+                .split(['/', '?', '#'])
                 .next()
                 .unwrap_or_default()
                 .rsplit('@')
@@ -590,6 +650,12 @@ pub(crate) fn error_with_stderr(outcome: Outcome, summary: &str, stderr: &str) -
 
 fn missing_run_sshd(stderr: &str) -> bool {
     stderr.contains("Missing privilege separation directory") && stderr.contains("/run/sshd")
+}
+
+fn unreadable_sshd_hostkeys(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("no hostkeys available")
+        || (lower.contains("host key") && lower.contains("permission denied"))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -668,6 +734,12 @@ fn validate_sshd(ctx: &Context<'_>, warnings: &mut Vec<String>) -> AppResult<()>
     if result.success {
         return Ok(());
     }
+    if !crate::is_root() && ctx.dry_run && unreadable_sshd_hostkeys(&result.stderr) {
+        warnings.push(
+            "Skipped sshd -t host-key check during unprivileged preview; run with sudo to verify sshd_config and host keys".into(),
+        );
+        return Ok(());
+    }
     let socket_ready = unit_active_state("ssh.socket").as_deref() == Some("active")
         || enabled_at_boot("ssh.socket");
     let service_inactive = unit_active_state("ssh.service").as_deref() == Some("inactive");
@@ -705,13 +777,29 @@ fn validate_sshd(ctx: &Context<'_>, warnings: &mut Vec<String>) -> AppResult<()>
     }
 }
 
+fn has_unit_suffix(unit: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        ".service",
+        ".socket",
+        ".timer",
+        ".target",
+        ".mount",
+        ".path",
+        ".slice",
+        ".scope",
+        ".swap",
+        ".automount",
+        ".device",
+    ];
+    SUFFIXES.iter().any(|suffix| unit.ends_with(suffix))
+}
+
 pub fn reboot_safety(ctx: &Context<'_>) -> AppResult<Vec<String>> {
     if !ctx.host.systemd {
         return Err(Error::blocked("Reboot requires a running systemd host"));
     }
     let mut warnings = Vec::new();
-    pi_power(ctx, &mut warnings)?;
-    power::check(ctx, &mut warnings)?;
+    check_power(ctx, &mut warnings)?;
     luks::reboot_safety(ctx)?;
     reboot_clock_safety(ctx)?;
     for service in &ctx.config.reboot.watch_services {
@@ -721,7 +809,7 @@ pub fn reboot_safety(ctx: &Context<'_>) -> AppResult<Vec<String>> {
             ));
         }
         if !enabled_at_boot(service)
-            && (service.contains('.') || !enabled_at_boot(&format!("{service}.socket")))
+            && (has_unit_suffix(service) || !enabled_at_boot(&format!("{service}.socket")))
         {
             return Err(Error::blocked(format!("{service} is not enabled at boot")));
         }
@@ -758,7 +846,7 @@ pub fn reboot_safety(ctx: &Context<'_>) -> AppResult<Vec<String>> {
                 ));
             }
             if !user_enabled_at_boot(user, unit)
-                && (unit.contains('.') || !user_enabled_at_boot(user, &format!("{unit}.socket")))
+                && (has_unit_suffix(unit) || !user_enabled_at_boot(user, &format!("{unit}.socket")))
             {
                 return Err(Error::blocked(format!(
                     "User service {user}/{unit} is not enabled at boot"
@@ -773,13 +861,13 @@ pub fn reboot_safety(ctx: &Context<'_>) -> AppResult<Vec<String>> {
 fn enabled_at_boot(unit: &str) -> bool {
     let state = command_text("systemctl", &["is-enabled", "--", unit]);
     match state.as_deref() {
-        Some("enabled" | "generated") => true,
+        Some("enabled" | "generated" | "static") => true,
         Some("alias") => matches!(
             command_text("systemctl", &["show", "-p", "Id", "--value", "--", unit])
                 .filter(|id| id != unit && valid_unit(id))
                 .and_then(|id| command_text("systemctl", &["is-enabled", "--", &id]))
                 .as_deref(),
-            Some("enabled" | "generated")
+            Some("enabled" | "generated" | "static")
         ),
         _ => false,
     }
@@ -792,7 +880,7 @@ fn user_enabled_at_boot(user: &str, unit: &str) -> bool {
         &["--machine", &machine, "--user", "is-enabled", "--", unit],
     );
     match state.as_deref() {
-        Some("enabled" | "generated") => true,
+        Some("enabled" | "generated" | "static") => true,
         Some("alias") => matches!(
             command_text(
                 "systemctl",
@@ -816,7 +904,7 @@ fn user_enabled_at_boot(user: &str, unit: &str) -> bool {
                 )
             })
             .as_deref(),
-            Some("enabled" | "generated")
+            Some("enabled" | "generated" | "static")
         ),
         _ => false,
     }
@@ -848,22 +936,46 @@ pub fn verify(ctx: &Context<'_>, expected: Option<&str>) -> AppResult<Report> {
             ctx.host.kernel
         )));
     }
-    clock_safety(ctx, Duration::from_secs(60))
-        .map_err(|_| Error::failed("Clock never synchronized after reboot"))?;
-    network_safety(ctx, Duration::from_secs(120))
-        .map_err(|_| Error::failed("Required network endpoints did not recover after reboot"))?;
+    clock_safety(ctx, Duration::from_secs(60)).map_err(|err| {
+        if process::interrupted() {
+            err
+        } else {
+            Error::failed("Clock never synchronized after reboot")
+        }
+    })?;
+    network_safety(ctx, Duration::from_secs(120)).map_err(|err| {
+        if process::interrupted() {
+            err
+        } else {
+            Error::failed("Required network endpoints did not recover after reboot")
+        }
+    })?;
     for service in &ctx.config.reboot.watch_services {
         if !valid_unit(service) {
             return Err(Error::invalid(
                 "reboot.watch_services contains an invalid systemd unit name",
             ));
         }
-        let active = |unit| {
+        let active = |unit: &str| {
             command_text("systemctl", &["is-active", "--", unit])
                 .is_some_and(|state| state == "active")
         };
-        if !active(service) && (service.contains('.') || !active(&format!("{service}.socket"))) {
-            return Err(Error::failed(format!("{service} is inactive after reboot")));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if process::interrupted() {
+                return Err(Error::failed("Foreman was interrupted"));
+            }
+            if active(service)
+                || (!has_unit_suffix(service) && active(&format!("{service}.socket")))
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::failed(format!("{service} is inactive after reboot")));
+            }
+            thread::sleep(
+                Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
+            );
         }
     }
     for (user, units) in &ctx.config.reboot.watch_user_services {
@@ -880,8 +992,12 @@ pub fn verify(ctx: &Context<'_>, expected: Option<&str>) -> AppResult<Report> {
             }
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
+                if process::interrupted() {
+                    return Err(Error::failed("Foreman was interrupted"));
+                }
                 let active = user_unit_active(user, unit)
-                    || (!unit.contains('.') && user_unit_active(user, &format!("{unit}.socket")));
+                    || (!has_unit_suffix(unit)
+                        && user_unit_active(user, &format!("{unit}.socket")));
                 if active {
                     break;
                 }
@@ -890,7 +1006,9 @@ pub fn verify(ctx: &Context<'_>, expected: Option<&str>) -> AppResult<Report> {
                         "User service {user}/{unit} is inactive after reboot"
                     )));
                 }
-                thread::sleep(Duration::from_secs(2).min(deadline - Instant::now()));
+                thread::sleep(
+                    Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
+                );
             }
         }
     }
@@ -939,7 +1057,11 @@ fn filesystem(path: &str) -> AppResult<Filesystem> {
         )));
     }
     let stats = unsafe { stats.assume_init() };
-    let block_size = (stats.f_frsize as u64).max(1);
+    let block_size = if stats.f_frsize > 0 {
+        stats.f_frsize as u64
+    } else {
+        (stats.f_bsize as u64).max(1)
+    };
     let total_bytes = (stats.f_blocks as u64).saturating_mul(block_size);
     let used_bytes =
         (stats.f_blocks.saturating_sub(stats.f_bfree) as u64).saturating_mul(block_size);
@@ -1121,8 +1243,38 @@ mod tests {
                 port: 8000
             })
         );
+        assert_eq!(
+            endpoint("2001:db8::1", 443),
+            Some(Endpoint {
+                host: "2001:db8::1".into(),
+                port: 443
+            })
+        );
+        assert!(endpoint("bad:host:80", 443).is_none());
+        assert!(endpoint("[not-ipv6]:443", 443).is_none());
         assert!(endpoint("-bad.example", 443).is_none());
         assert!(endpoint("example.net:0", 443).is_none());
+    }
+
+    #[test]
+    fn redacts_query_and_fragment_secrets_without_slash() {
+        assert_eq!(
+            redact_urls("https://user:pass@hooks.example?token=secret#frag"),
+            "https://hooks.example"
+        );
+        assert_eq!(
+            redact_urls("https://hooks.example#secret"),
+            "https://hooks.example"
+        );
+    }
+
+    #[test]
+    fn detects_standard_systemd_unit_suffixes() {
+        assert!(has_unit_suffix("ssh.service"));
+        assert!(has_unit_suffix("ssh.socket"));
+        assert!(!has_unit_suffix("ssh"));
+        assert!(!has_unit_suffix("nginx-1.24"));
+        assert!(!has_unit_suffix("org.cups.cupsd"));
     }
 
     #[test]

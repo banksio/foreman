@@ -18,7 +18,9 @@ pub fn apt(label: &str, stage: &str, percent: u8) {
         format!("{percent:>3}%")
     };
     let mut stream = io::stderr().lock();
-    let _ = write!(stream, "\r{}", middle(&line, width));
+    let rendered = middle(&line, width);
+    let pad = width.saturating_sub(unicode_width::UnicodeWidthStr::width(rendered.as_str()));
+    let _ = write!(stream, "\r{rendered}{}", " ".repeat(pad));
     let _ = stream.flush();
 }
 

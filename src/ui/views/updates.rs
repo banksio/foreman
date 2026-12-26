@@ -48,19 +48,21 @@ impl View {
                     self.field("Last result", &r.summary, r.outcome.into())
                 }
             }
-            if detail && !n.engine.is_empty() {
+            if detail {
                 if let Some(calendar) = &row.calendar {
                     self.field("Calendar", calendar, Normal)
                 }
-                self.field("System engine", &n.engine, Normal);
-                self.field("Native interval", &n.interval, Normal);
-                self.field(
-                    "Native reboot",
-                    if n.reboot { "Enabled" } else { "Disabled" },
-                    Normal,
-                );
-                for rule in &n.rules {
-                    self.field("Native rule", rule, Muted)
+                if !n.engine.is_empty() {
+                    self.field("System engine", &n.engine, Normal);
+                    self.field("Native interval", &n.interval, Normal);
+                    self.field(
+                        "Native reboot",
+                        if n.reboot { "Enabled" } else { "Disabled" },
+                        Normal,
+                    );
+                    for rule in &n.rules {
+                        self.field("Native rule", rule, Muted)
+                    }
                 }
                 if let Some(reason) = &n.blocker
                     && !s.issues.contains(reason)

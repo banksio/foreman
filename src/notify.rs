@@ -197,12 +197,19 @@ fn update(ctx: &Context<'_>, enqueue: impl FnOnce(&mut State)) -> AppResult<()> 
         state.events.drain(..state.events.len() - 64);
     }
     store::write_json(&path, &state)?;
+    let config = &ctx.config.notifications;
     for event in state
         .events
         .iter_mut()
         .rev()
         .filter(|event| {
-            !event.delivered
+            let enabled = if event.kind == Kind::Heartbeat {
+                ctx.module_enabled("heartbeat") && config.heartbeat_url_file.is_some()
+            } else {
+                ctx.module_enabled("webhook") && config.webhook_url_file.is_some()
+            };
+            enabled
+                && !event.delivered
                 && event.attempts < 3
                 && event
                     .last_attempt
@@ -210,19 +217,21 @@ fn update(ctx: &Context<'_>, enqueue: impl FnOnce(&mut State)) -> AppResult<()> 
         })
         .take(3)
     {
-        let config = &ctx.config.notifications;
-        let (enabled, credential) = if event.kind == Kind::Heartbeat {
-            (ctx.module_enabled("heartbeat"), &config.heartbeat_url_file)
+        let credential = if event.kind == Kind::Heartbeat {
+            &config.heartbeat_url_file
         } else {
-            (ctx.module_enabled("webhook"), &config.webhook_url_file)
+            &config.webhook_url_file
         };
-        if !enabled {
-            continue;
-        }
         if let Some(credential) = credential {
             event.attempts += 1;
             event.last_attempt = Some(now);
-            event.delivered = send(event, credential).is_ok();
+            match send(event, credential) {
+                Ok(()) => event.delivered = true,
+                Err(error) => {
+                    event.delivered = false;
+                    ctx.err.warn(&format!("Notification delivery: {error}"));
+                }
+            }
         }
     }
     store::write_json(&path, &state)
@@ -300,8 +309,10 @@ pub(crate) fn stack(ctx: &Context, id: &str, kind: Kind) -> AppResult<()> {
         state.events.push(event)
     })
 }
-pub fn updates(ctx: &Context, flags: [bool; 3]) -> AppResult<()> {
+
+pub fn updates(ctx: &Context, flags: [Option<bool>; 3]) -> AppResult<()> {
     update(ctx, |s| {
+        let mut next = s.update_alerts;
         for (index, kind) in [
             Kind::UpdatesDrift,
             Kind::UpdatesOverdue,
@@ -310,18 +321,33 @@ pub fn updates(ctx: &Context, flags: [bool; 3]) -> AppResult<()> {
         .into_iter()
         .enumerate()
         {
-            if flags[index] && !s.update_alerts[index] {
-                s.events
-                    .push(Event::new(kind, None, Some(crate::updates::NAME.into())))
+            if let Some(active) = flags[index] {
+                if active && !s.update_alerts[index] {
+                    s.events
+                        .push(Event::new(kind, None, Some(crate::updates::NAME.into())))
+                }
+                next[index] = active;
             }
         }
-        if flags == [false; 3] && flags != s.update_alerts {
+        if next == [false; 3] && next != s.update_alerts {
             s.events.push(Event::new(
                 Kind::UpdatesRecovered,
                 None,
                 Some(crate::updates::NAME.into()),
             ))
         }
-        s.update_alerts = flags;
+        s.update_alerts = next;
+    })
+}
+
+pub fn clear_updates(ctx: &Context) -> AppResult<()> {
+    if ctx.dry_run || (!ctx.module_enabled("webhook") && !ctx.module_enabled("heartbeat")) {
+        return Ok(());
+    }
+    if status(ctx)?.update_alerts == [false; 3] {
+        return Ok(());
+    }
+    update(ctx, |s| {
+        s.update_alerts = [false; 3];
     })
 }

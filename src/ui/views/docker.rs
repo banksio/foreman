@@ -25,6 +25,9 @@ pub(super) fn result_tone(code: &str) -> Tone {
 }
 
 fn state(row: &StackStatus) -> (String, Tone) {
+    if row.migration_pending {
+        return ("Migration pending".into(), Bad);
+    }
     if row.recovery_pending {
         return ("Recovery required".into(), Bad);
     }
@@ -89,7 +92,12 @@ impl View {
             for warning in &row.warnings {
                 err.warn(&format!("{} · {warning}", row.id))
             }
-            if row.recovery_pending {
+            if row.migration_pending {
+                err.warn(&format!(
+                    "{} · Unfinished migration; review sudo foreman docker stack rollback {}",
+                    row.id, row.id
+                ))
+            } else if row.recovery_pending {
                 err.warn(&format!(
                     "{} · Verify rollback recovery before retrying",
                     row.id

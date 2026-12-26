@@ -213,8 +213,13 @@ impl View {
                         self.line(h, Tone::Bold);
                         self.exact(&c.text);
                     } else {
+                        let path_width = if self.term.width < 33 {
+                            self.term.width
+                        } else {
+                            self.term.width - 17
+                        };
                         let value = if c.path {
-                            middle(&c.text, self.term.width.saturating_sub(17).max(12))
+                            middle(&c.text, path_width)
                         } else {
                             c.text
                         };

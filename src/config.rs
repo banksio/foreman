@@ -275,6 +275,16 @@ impl Config {
                 "reboot.pending_days must be 1–365 and cooldown_hours must be 0–8760",
             ));
         }
+        if self
+            .reboot
+            .watch_services
+            .iter()
+            .any(|unit| !crate::host::valid_unit(unit))
+        {
+            return Err(Error::invalid(
+                "reboot.watch_services contains an invalid systemd unit name",
+            ));
+        }
         for (user, units) in &self.reboot.watch_user_services {
             if !crate::host::valid_username(user) {
                 return Err(Error::invalid(
@@ -323,6 +333,11 @@ impl Config {
             .all(|path| Path::new(path).is_absolute())
         {
             return Err(Error::invalid("Disk paths and consumers must be absolute"));
+        }
+        if self.notifications.stale_reboot_days == 0 || self.notifications.stale_reboot_days > 365 {
+            return Err(Error::invalid(
+                "notifications.stale_reboot_days must be 1–365",
+            ));
         }
         if self.notifications.heartbeat_url_file.is_some()
             != self.notifications.heartbeat_schedule.is_some()
@@ -376,7 +391,8 @@ fn read_table(path: &Path) -> AppResult<Option<Value>> {
                 let location = error
                     .span()
                     .map(|span| {
-                        let line = text.as_bytes()[..span.start]
+                        let end = span.start.min(text.len());
+                        let line = text.as_bytes()[..end]
                             .iter()
                             .filter(|b| **b == b'\n')
                             .count()
@@ -491,6 +507,18 @@ bob = ["homeassistant.service"]
         cfg.reboot
             .watch_user_services
             .insert("Bad User".into(), vec!["app.service".into()]);
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.reboot.watch_services = vec!["-bad-unit".into()];
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.notifications.stale_reboot_days = 0;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.notifications.stale_reboot_days = u32::MAX;
         assert!(cfg.validate().is_err());
     }
 

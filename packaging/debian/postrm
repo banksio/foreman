@@ -14,7 +14,9 @@ case "$1" in
 esac
 
 if [ "$1" = purge ]; then
-    rm -f -- /var/lib/systemd/timers/stamp-foreman-notify.timer
+    if [ ! -f /usr/local/lib/foreman/receipt.json ]; then
+        rm -f -- /var/lib/systemd/timers/stamp-foreman-notify.timer
+    fi
     # Operator intent, rollback references, and Python history can share these paths.
     # Purge only the package conffile (handled by dpkg) and empty shared directories.
     rmdir /etc/foreman /var/lib/foreman 2>/dev/null || true

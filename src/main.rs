@@ -373,7 +373,7 @@ fn main() -> ExitCode {
         std::process::exit(error.exit_code())
     });
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
-    let err = Terminal::error(cli.color, cli.json);
+    let err = Terminal::error(cli.color, cli.json, cli.verbose);
     match execute(cli) {
         Ok(outcome) => ExitCode::from(outcome.exit()),
         Err(error) => {
@@ -465,7 +465,7 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
                 })
             ) && !is_root()),
         out: Terminal::output(&cli),
-        err: Terminal::error(cli.color, cli.json),
+        err: Terminal::error(cli.color, cli.json, cli.verbose),
         progress: !cli.no_progress
             && !cli.json
             && io::stderr().is_terminal()
@@ -678,6 +678,7 @@ fn scheduled(ctx: &Context<'_>, name: String) -> AppResult<Report> {
     let mut attempt = schedule::attempt(name, &job);
     schedule::save_attempt(ctx, &attempt)?;
 
+    let mut reloaded = None;
     let result = (|| -> AppResult<Report> {
         if !job.enabled {
             return Ok(Report::new(Outcome::Skipped, "Schedule is disabled"));
@@ -688,11 +689,8 @@ fn scheduled(ctx: &Context<'_>, name: String) -> AppResult<Report> {
             Some(store::lock(&ctx.paths.lock)?)
         };
         // A module or policy may have changed while this run was waiting for the lock.
-        let config = Config::load(ctx.paths)?;
-        let ctx = &Context {
-            config: &config,
-            ..*ctx
-        };
+        let config = reloaded.insert(Config::load(ctx.paths)?);
+        let ctx = &Context { config, ..*ctx };
         systemd::require(ctx)?;
         let current = schedule::load(ctx, &attempt.name)?;
         if (attempt.name == updates::NAME
@@ -724,6 +722,8 @@ fn scheduled(ctx: &Context<'_>, name: String) -> AppResult<Report> {
             job.reboot.mode(ctx.config.reboot.mode),
         )
     })();
+    let effective = reloaded.as_ref().map(|config| Context { config, ..*ctx });
+    let ctx = effective.as_ref().unwrap_or(ctx);
     let report = Report::from_result(result);
     if job.run != Step::Cycle
         || report.outcome == Outcome::Waiting
