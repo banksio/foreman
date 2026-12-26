@@ -12,7 +12,7 @@ On a supported 64-bit Debian-family host with Bash and administrative access:
 
 ```bash
 sudo apt-get install -y ca-certificates curl openssl jq netcat-openbsd
-curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.6.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.7.0/install.sh | bash
 foreman --version
 foreman status
 sudo foreman run --dry-run --no-reboot
