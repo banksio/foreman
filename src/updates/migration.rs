@@ -46,7 +46,7 @@ pub struct Options {
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
-    version: u32,
+    pub version: u32,
     pub category: String,
     pub provider: String,
     pub module: String,
@@ -182,6 +182,27 @@ fn choose(ctx: &Context, o: Options) -> AppResult<Option<Plan>> {
     let mut view = crate::View::new(ctx.out);
     view.updates(&status(ctx), true);
     view.send();
+    if interactive {
+        if enrolled(ctx)? {
+            return Err(Error::blocked(
+                "Automatic updates are already managed by Foreman. Run sudo foreman updates restore first",
+            ));
+        }
+        let native = p.inspect(ctx)?;
+        if native.owned {
+            return Err(Error::blocked(
+                "Orphaned Foreman update override detected. Inspect native automation first",
+            ));
+        }
+        if !native.enabled {
+            return Err(Error::blocked(
+                "System automatic updates are not enabled for this provider",
+            ));
+        }
+        if let Some(blocker) = native.blocker {
+            return Err(Error::blocked(blocker));
+        }
+    }
     let mut policy = o.policy.unwrap_or(Policy::Standard);
     let mut calendar = o.calendar.unwrap_or_else(|| "daily".into());
     if interactive {
@@ -256,17 +277,42 @@ fn choose(ctx: &Context, o: Options) -> AppResult<Option<Plan>> {
     }
     Ok(Some(plan))
 }
-fn undo(ctx: &Context, p: &dyn Provider, r: &Record) -> AppResult<()> {
-    schedule::check_update_files(ctx, Some(&r.job), true)?;
+fn undo(
+    ctx: &Context,
+    p: &dyn Provider,
+    r: &Record,
+    force_restore: bool,
+) -> AppResult<Vec<String>> {
+    let mut warnings = Vec::new();
+    if !force_restore {
+        schedule::check_update_files(ctx, Some(&r.job), true)?;
+    }
     p.transfer(false)?;
     let n = p.inspect(ctx)?;
-    if !n.enabled || n.owned {
+    if n.owned {
         return Err(Error::blocked(
-            "System automation could not be verified. Review the native settings before retrying restoration",
+            "Foreman update override could not be removed. Review native settings before retrying restoration",
         ));
     }
-    schedule::set_updates(ctx, &r.job, false)?;
-    store::remove(&path(ctx))
+    if !n.enabled {
+        if force_restore {
+            warnings.push(
+                "Removed Foreman's automatic-updates handover, but native system automation is currently disabled or uninstalled".into(),
+            );
+        } else {
+            return Err(Error::blocked(
+                "System automation could not be verified. Review the native settings before retrying restoration",
+            ));
+        }
+    }
+    if force_restore {
+        schedule::retire_updates(ctx)?;
+    } else {
+        schedule::set_updates(ctx, &r.job, false)?;
+    }
+    store::remove(&path(ctx))?;
+    let _ = notify::clear_updates(ctx);
+    Ok(warnings)
 }
 pub fn command(ctx: &Context, action: Action) -> AppResult<Report> {
     crate::require_root()?;
@@ -297,19 +343,16 @@ pub fn command(ctx: &Context, action: Action) -> AppResult<Report> {
         return Err(Error::blocked("Host configuration changed"));
     }
     let Some(plan) = plan else {
-        let mut r = record(ctx)?.ok_or_else(|| Error::invalid("Missing update record"))?;
+        let r = record(ctx)?.ok_or_else(|| Error::invalid("Missing update record"))?;
         let p = select(&providers(ctx), Some(&r.plan.category))?;
         if p.id() != r.plan.provider {
             return Err(Error::blocked("Original provider unavailable"));
         }
         let _native = p.lock()?;
-        r.active = false;
-        store::write_json(&path(ctx), &r)?;
-        undo(ctx, p, &r)?;
-        return Ok(Report::new(
-            Outcome::Completed,
-            "Restored system update scheduling",
-        ));
+        let warnings = undo(ctx, p, &r, true)?;
+        let mut report = Report::new(Outcome::Completed, "Restored system update scheduling");
+        report.warnings = warnings;
+        return Ok(report);
     };
     systemd::require_legacy_resolution(ctx)?;
     let p = select(&providers(ctx), Some(&plan.category))?;
@@ -345,7 +388,7 @@ pub fn command(ctx: &Context, action: Action) -> AppResult<Report> {
         store::write_json(&path(ctx), &r)
     })();
     if let Err(e) = change {
-        if let Err(err) = undo(ctx, p, &r) {
+        if let Err(err) = undo(ctx, p, &r, false) {
             return Err(Error::failed(format!(
                 "{e}. {err}. Review sudo foreman updates restore"
             )));

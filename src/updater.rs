@@ -412,9 +412,11 @@ fn remove_debian_package(ctx: &Context) -> AppResult<()> {
 
 pub fn verify_state(ctx: &Context<'_>) -> AppResult<()> {
     cycle::read(ctx)?;
+    cycle::check_reboot_record(ctx)?;
     cycle::last_steps(ctx)?;
     notify::status(ctx)?;
     schedule::list(ctx)?;
+    crate::updates::validate_state(ctx)?;
     docker::validate_update_state(ctx)?;
     Ok(())
 }
@@ -629,7 +631,13 @@ pub fn update(ctx: &Context<'_>, check: bool) -> AppResult<Report> {
             "Standalone executable differs from its installation receipt",
         ));
     }
-    let temp = tempfile::tempdir_in("/tmp")?;
+    let temp = if check {
+        tempfile::tempdir()?
+    } else {
+        store::check_protected_parent(Path::new(HOME))?;
+        fs::create_dir_all(HOME)?;
+        tempfile::tempdir_in(HOME)?
+    };
     let (next, artifact) = download_metadata(temp.path(), None)?;
     if !compare(&current, &next)? {
         if !check && next.keyring_revision > current.keyring_revision {
@@ -742,6 +750,12 @@ pub fn install(ctx: &Context<'_>, bundle: &Path, migrate_deb: bool) -> AppResult
             ));
         }
         check_runnable(Path::new(EXECUTABLE), &installed.version)?;
+        if debian.is_none() && installed.version != env!("CARGO_PKG_VERSION") {
+            return Err(Error::blocked(format!(
+                "Standalone Foreman {} is already installed. Update with sudo foreman self update",
+                installed.version
+            )));
+        }
         if let Some(previous) = &debian {
             check_migration_version(previous, &installed.version)?;
             remove_debian_package(ctx)?;
@@ -758,8 +772,9 @@ pub fn install(ctx: &Context<'_>, bundle: &Path, migrate_deb: bool) -> AppResult
             "A standalone receipt already exists without its executable. Review the previous installation",
         ));
     }
-    // Copy input files into a private staging directory before validating them.
-    let temp = tempfile::tempdir_in("/tmp")?;
+    // Stage under /usr/local/lib/foreman so candidate verification works on noexec /tmp mounts.
+    fs::create_dir_all(HOME)?;
+    let temp = tempfile::tempdir_in(HOME)?;
     let file = format!("foreman-{}", platform()?);
     for (name, limit) in [
         ("keyring.json", METADATA_LIMIT),
