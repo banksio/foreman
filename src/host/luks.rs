@@ -181,9 +181,114 @@ pub(crate) fn path_pattern_present(pattern: &str) -> bool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HeaderToken {
     Tpm2,
+    Tpm2Pin,
     Clevis,
     None,
     Unreadable,
+}
+
+fn parse_luks_json_tokens(raw: &str) -> Option<HeaderToken> {
+    let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let tokens = parsed.get("tokens")?.as_object()?;
+    let mut saw_tpm2_pin = false;
+    for token in tokens.values() {
+        let kind = token
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if kind == "systemd-tpm2" {
+            if token.get("tpm2-pin").and_then(serde_json::Value::as_bool) == Some(true) {
+                saw_tpm2_pin = true;
+            } else {
+                return Some(HeaderToken::Tpm2);
+            }
+        } else if kind == "clevis" {
+            return Some(HeaderToken::Clevis);
+        }
+    }
+    if saw_tpm2_pin {
+        Some(HeaderToken::Tpm2Pin)
+    } else {
+        Some(HeaderToken::None)
+    }
+}
+
+fn parse_luks_dump_tokens(stdout: &str) -> HeaderToken {
+    let mut in_tokens = false;
+    let mut current_tpm2 = false;
+    let mut current_tpm2_pin = false;
+    let mut saw_tpm2 = false;
+    let mut saw_tpm2_pin = false;
+    let mut saw_clevis = false;
+
+    let flush_token = |tpm2: &mut bool, pin: &mut bool, saw_ok: &mut bool, saw_pin: &mut bool| {
+        if *tpm2 {
+            if *pin {
+                *saw_pin = true;
+            } else {
+                *saw_ok = true;
+            }
+        }
+        *tpm2 = false;
+        *pin = false;
+    };
+
+    for line in stdout.lines() {
+        if !line.starts_with([' ', '\t']) && !line.trim().is_empty() {
+            flush_token(
+                &mut current_tpm2,
+                &mut current_tpm2_pin,
+                &mut saw_tpm2,
+                &mut saw_tpm2_pin,
+            );
+            in_tokens = line.trim().eq_ignore_ascii_case("tokens:");
+            continue;
+        }
+        if !in_tokens {
+            continue;
+        }
+        let trimmed = line.trim().to_ascii_lowercase();
+        if trimmed
+            .split_once(':')
+            .is_some_and(|(idx, _)| !idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()))
+        {
+            flush_token(
+                &mut current_tpm2,
+                &mut current_tpm2_pin,
+                &mut saw_tpm2,
+                &mut saw_tpm2_pin,
+            );
+            if trimmed.contains("systemd-tpm2") {
+                current_tpm2 = true;
+            } else if trimmed.contains("clevis") {
+                saw_clevis = true;
+            }
+        } else if current_tpm2
+            && trimmed.starts_with("tpm2-pin:")
+            && trimmed
+                .split_once(':')
+                .is_some_and(|(_, val)| matches!(val.trim(), "true" | "yes" | "1"))
+        {
+            current_tpm2_pin = true;
+        }
+    }
+    flush_token(
+        &mut current_tpm2,
+        &mut current_tpm2_pin,
+        &mut saw_tpm2,
+        &mut saw_tpm2_pin,
+    );
+
+    if saw_tpm2 {
+        HeaderToken::Tpm2
+    } else if saw_clevis {
+        HeaderToken::Clevis
+    } else if saw_tpm2_pin {
+        HeaderToken::Tpm2Pin
+    } else {
+        HeaderToken::None
+    }
 }
 
 fn inspect_luks_tokens(source: &str) -> HeaderToken {
@@ -193,20 +298,32 @@ fn inspect_luks_tokens(source: &str) -> HeaderToken {
     let Some(device_str) = device.to_str() else {
         return HeaderToken::Unreadable;
     };
-    if process::available("cryptsetup")
-        && let Ok(output) =
+    let mut saw_cryptsetup_ok = false;
+    if process::available("cryptsetup") {
+        if let Ok(output) = process::run(
+            "cryptsetup",
+            &["luksDump", "--dump-json-metadata", "--", device_str],
+            READ_TIMEOUT,
+        ) && output.success
+            && let Some(token) = parse_luks_json_tokens(&output.stdout)
+        {
+            saw_cryptsetup_ok = true;
+            if token != HeaderToken::None {
+                return token;
+            }
+        } else if let Ok(output) =
             process::run("cryptsetup", &["luksDump", "--", device_str], READ_TIMEOUT)
-        && output.success
-    {
-        let lower = output.stdout.to_ascii_lowercase();
-        if lower.contains("systemd-tpm2") || lower.contains("tpm2-hash-pcrs") {
-            return HeaderToken::Tpm2;
+            && output.success
+        {
+            saw_cryptsetup_ok = true;
+            let token = parse_luks_dump_tokens(&output.stdout);
+            if token != HeaderToken::None {
+                return token;
+            }
         }
-        if lower.contains("clevis") {
-            return HeaderToken::Clevis;
-        }
-        return HeaderToken::None;
     }
+    // Fall through to `clevis luks list` even after `cryptsetup luksDump` so LUKS1 + Clevis
+    // (which stores its JWE in LUKSMeta outside the LUKS1 header) is detected.
     if process::available("clevis")
         && let Ok(output) =
             process::run("clevis", &["luks", "list", "-d", device_str], READ_TIMEOUT)
@@ -215,7 +332,11 @@ fn inspect_luks_tokens(source: &str) -> HeaderToken {
     {
         return HeaderToken::Clevis;
     }
-    HeaderToken::Unreadable
+    if saw_cryptsetup_ok {
+        HeaderToken::None
+    } else {
+        HeaderToken::Unreadable
+    }
 }
 
 fn tpm2_device_present(spec: Option<&str>) -> bool {
@@ -223,6 +344,10 @@ fn tpm2_device_present(spec: Option<&str>) -> bool {
         None | Some("auto") => Path::new("/dev/tpmrm0").exists() || Path::new("/dev/tpm0").exists(),
         Some(path) => Path::new(path).exists(),
     }
+}
+
+fn option_truthy(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "yes" | "true" | "1"))
 }
 
 fn evaluate_entry(
@@ -265,6 +390,13 @@ fn evaluate_entry(
         ));
     }
 
+    if option_truthy(entry.option_value("tpm2-pin")) {
+        return Err(format!(
+            "LUKS mapping {} requires an interactive TPM2 PIN (tpm2-pin enabled in crypttab)",
+            entry.target
+        ));
+    }
+
     if entry.has_option("tpm2-device") {
         let spec = entry.option_value("tpm2-device");
         if !tpm_present(spec) {
@@ -272,6 +404,12 @@ fn evaluate_entry(
                 "LUKS mapping {} requires TPM2 device ({}), which is unavailable",
                 entry.target,
                 spec.unwrap_or("auto")
+            ));
+        }
+        if header_token(&entry.source) == HeaderToken::Tpm2Pin {
+            return Err(format!(
+                "LUKS mapping {} has a TPM2 token that requires an interactive PIN",
+                entry.target
             ));
         }
         return Ok(());
@@ -302,6 +440,10 @@ fn evaluate_entry(
                 ))
             }
         }
+        HeaderToken::Tpm2Pin => Err(format!(
+            "LUKS mapping {} has a TPM2 token that requires an interactive PIN",
+            entry.target
+        )),
         HeaderToken::Clevis => Ok(()),
         HeaderToken::None => Err(format!(
             "LUKS mapping {} requires an interactive passphrase (no TPM2, Clevis, or keyfile configured)",
@@ -558,5 +700,94 @@ data /dev/sdb1 /etc/keys/data.key luks
         assert!(path_pattern_present(&wildcard));
         let missing = format!("{}/usb-OTHER_*-part1", dir.path().display());
         assert!(!path_pattern_present(&missing));
+    }
+
+    #[test]
+    fn parses_luks_tokens_and_blocks_tpm2_pin() {
+        let json_tpm = r#"{"tokens":{"0":{"type":"systemd-tpm2","tpm2-pin":false}}}"#;
+        assert_eq!(parse_luks_json_tokens(json_tpm), Some(HeaderToken::Tpm2));
+
+        let json_pin = r#"{"tokens":{"0":{"type":"systemd-tpm2","tpm2-pin":true}}}"#;
+        assert_eq!(parse_luks_json_tokens(json_pin), Some(HeaderToken::Tpm2Pin));
+
+        let json_clevis = r#"{"tokens":{"0":{"type":"clevis"}}}"#;
+        assert_eq!(
+            parse_luks_json_tokens(json_clevis),
+            Some(HeaderToken::Clevis)
+        );
+
+        let json_empty = r#"{"tokens":{}}"#;
+        assert_eq!(parse_luks_json_tokens(json_empty), Some(HeaderToken::None));
+
+        // Non-token sections (e.g. Label/Subsystem containing "clevis" or "tpm2") must not match.
+        let dump_label_only = "\
+LUKS header information
+Label:          clevis-backup
+Subsystem:      systemd-tpm2
+Tokens:
+Digests:
+";
+        assert_eq!(parse_luks_dump_tokens(dump_label_only), HeaderToken::None);
+
+        let dump_pin = "\
+LUKS header information
+Tokens:
+  0: systemd-tpm2
+        tpm2-pin:   true
+Digests:
+";
+        assert_eq!(parse_luks_dump_tokens(dump_pin), HeaderToken::Tpm2Pin);
+
+        let dump_tpm = "\
+LUKS header information
+Tokens:
+  0: systemd-tpm2
+        tpm2-pin:   false
+Digests:
+";
+        assert_eq!(parse_luks_dump_tokens(dump_tpm), HeaderToken::Tpm2);
+
+        let crypttab_pin =
+            &parse_crypttab("cryptroot UUID=1 none luks,tpm2-device=auto,tpm2-pin=yes")[0];
+        assert!(
+            evaluate_entry(
+                crypttab_pin,
+                &[],
+                true,
+                |_| true,
+                |_| true,
+                |_| true,
+                |_| HeaderToken::Tpm2
+            )
+            .is_err()
+        );
+
+        let crypttab_tpm = &parse_crypttab("cryptroot UUID=1 none luks,tpm2-device=auto")[0];
+        assert!(
+            evaluate_entry(
+                crypttab_tpm,
+                &[],
+                true,
+                |_| true,
+                |_| true,
+                |_| true,
+                |_| HeaderToken::Tpm2Pin
+            )
+            .is_err()
+        );
+
+        let pass = &parse_crypttab("cryptroot UUID=1 none luks")[0];
+        assert!(
+            evaluate_entry(
+                pass,
+                &[],
+                true,
+                |_| true,
+                |_| true,
+                |_| true,
+                |_| HeaderToken::Tpm2Pin
+            )
+            .is_err()
+        );
     }
 }

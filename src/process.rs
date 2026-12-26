@@ -1,6 +1,6 @@
 use crate::{AppResult, Error};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -73,6 +73,32 @@ pub fn apt_with_progress(
     run_command("apt-get", &args, timeout, env, Some(label))
 }
 
+fn is_package_transaction(program: &str, args: &[&str]) -> bool {
+    (program.ends_with("dpkg")
+        && args.iter().any(|arg| {
+            matches!(
+                *arg,
+                "--configure"
+                    | "--remove"
+                    | "--purge"
+                    | "--install"
+                    | "--unpack"
+                    | "-i"
+                    | "-r"
+                    | "-P"
+            )
+        }))
+        || program.ends_with("unattended-upgrade")
+        || (program.ends_with("apt-get")
+            && !args.iter().any(|arg| matches!(*arg, "-s" | "--simulate"))
+            && args.iter().any(|arg| {
+                matches!(
+                    *arg,
+                    "full-upgrade" | "dist-upgrade" | "purge" | "install" | "upgrade"
+                )
+            }))
+}
+
 fn run_command(
     program: &str,
     args: &[&str],
@@ -96,21 +122,35 @@ fn run_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    let mut writer = None;
+    let mut writer: Option<OwnedFd> = None;
     let mut progress = if let Some(label) = progress {
         let (input, output) = UnixStream::pair()?;
         input.set_nonblocking(true)?;
-        let fd = output.as_raw_fd();
+        // Move the child status fd above stdio (0..=2) so spawn redirection cannot clobber it.
+        let safe_output = if output.as_raw_fd() < 3 {
+            let duped = unsafe { libc::fcntl(output.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+            if duped < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            drop(output);
+            unsafe { OwnedFd::from_raw_fd(duped) }
+        } else {
+            OwnedFd::from(output)
+        };
+        let fd = safe_output.as_raw_fd();
         // Only async-signal-safe operations run after fork and before exec.
         unsafe {
             command.pre_exec(move || {
-                if libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                if fd != 3 && libc::dup2(fd, 3) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::fcntl(3, libc::F_SETFD, 0) < 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())
             });
         }
-        writer = Some(output);
+        writer = Some(safe_output);
         Some(AptProgress {
             input,
             label,
@@ -137,6 +177,7 @@ fn run_command(
     };
 
     let group = -(child.id() as libc::pid_t);
+    let mut reaped = false;
     let mut monitor = || -> AppResult<Output> {
         let mut stdout = child
             .stdout
@@ -153,33 +194,26 @@ fn run_command(
         let mut overflow = false;
         let start = Instant::now();
         let mut stop = None;
-        let package_transaction = program.ends_with("dpkg")
-            || program.ends_with("unattended-upgrade")
-            || (program.ends_with("apt-get")
-                && !args.iter().any(|arg| matches!(*arg, "-s" | "--simulate"))
-                && args.iter().any(|arg| {
-                    matches!(
-                        *arg,
-                        "full-upgrade" | "dist-upgrade" | "purge" | "install" | "upgrade"
-                    )
-                }));
+        let package_transaction = is_package_transaction(program, args);
 
         loop {
             if let Some(progress) = &mut progress {
                 progress.read_available();
             }
-            overflow |= drain(&mut stdout, &mut out)? | drain(&mut stderr, &mut err)?;
+            overflow |= drain(&mut stdout, &mut out, false)? | drain(&mut stderr, &mut err, false)?;
             if let Some(status) = child.try_wait()? {
+                reaped = true;
                 if let Some(progress) = &mut progress {
                     progress.read_available();
                 }
-                overflow |= drain(&mut stdout, &mut out)? | drain(&mut stderr, &mut err)?;
+                overflow |=
+                    drain(&mut stdout, &mut out, true)? | drain(&mut stderr, &mut err, true)?;
                 if interrupted() || stop.is_some() {
                     return Err(Error::failed(format!(
                         "{program} was interrupted or timed out"
                     )));
                 }
-                if overflow {
+                if overflow && !(package_transaction && status.success()) {
                     return Err(Error::failed(format!(
                         "{program} exceeded its output limit"
                     )));
@@ -223,11 +257,13 @@ fn run_command(
     match monitor() {
         Ok(output) => Ok(output),
         Err(error) => {
-            // A separate process group keeps the supervisor in charge of child termination.
-            unsafe {
-                libc::kill(group, libc::SIGKILL);
+            if !reaped {
+                // A separate process group keeps the supervisor in charge of child termination.
+                unsafe {
+                    libc::kill(group, libc::SIGKILL);
+                }
+                let _ = child.wait();
             }
-            let _ = child.wait();
             Err(error)
         }
     }
@@ -242,13 +278,18 @@ fn nonblocking(pipe: &impl AsRawFd) -> AppResult<()> {
     Ok(())
 }
 
-fn drain(pipe: &mut impl Read, output: &mut Vec<u8>) -> io::Result<bool> {
+fn drain(pipe: &mut impl Read, output: &mut Vec<u8>, until_eof: bool) -> io::Result<bool> {
     let mut buffer = [0; 32768];
     let mut overflow = false;
-    for _ in 0..32 {
+    let mut reads = 0usize;
+    loop {
+        if !until_eof && reads >= 32 {
+            break;
+        }
         match pipe.read(&mut buffer) {
             Ok(0) => break,
             Ok(count) => {
+                reads += 1;
                 let keep = count.min(STREAM_LIMIT.saturating_sub(output.len()));
                 output.extend_from_slice(&buffer[..keep]);
                 overflow |= keep != count;

@@ -10,8 +10,10 @@ const FILE: &str = "/etc/apt/apt.conf.d/99zz-foreman-updates";
 const BODY: &str = "// Managed by Foreman\nAPT::Periodic::Unattended-Upgrade \"0\";\n";
 fn owns() -> AppResult<bool> {
     let path = Path::new(FILE);
-    if !path.try_exists()? {
-        return Ok(false);
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
     }
     store::trusted_file(path)?;
     if fs::read_to_string(path)? != BODY {
@@ -29,16 +31,20 @@ fn config(raw: &str) -> Native {
     };
     let mut periodic = true;
     let mut hash = Sha256::new();
+    let set_blocker = |slot: &mut Option<String>, msg: &str| {
+        if slot.is_none() {
+            *slot = Some(msg.into());
+        }
+    };
     for line in raw.lines() {
         let Some((key, v)) = line.split_once(' ') else {
             continue;
         };
         let k = key.to_ascii_lowercase();
         let value = v.trim_end_matches(';').trim_matches('"');
-        let yes = !matches!(
-            value.to_ascii_lowercase().as_str(),
-            "false" | "0" | "no" | "off"
-        );
+        let lower = value.to_ascii_lowercase();
+        let periodic_yes = !matches!(lower.as_str(), "false" | "0" | "no" | "off");
+        let explicit_yes = !lower.is_empty() && periodic_yes;
         if k == "apt::periodic::unattended-upgrade" {
             n.interval = value.to_owned();
             continue;
@@ -48,10 +54,13 @@ fn config(raw: &str) -> Native {
             hash.update([0]);
         }
         match k.as_str() {
-            "apt::periodic::enable" => periodic = yes,
-            "unattended-upgrade::automatic-reboot" => n.reboot = yes,
-            "unattended-upgrade::installonshutdown" if yes => {
-                n.blocker = Some("Disable installation at shutdown before migration".into())
+            "apt::periodic::enable" => periodic = periodic_yes,
+            "unattended-upgrade::automatic-reboot" => n.reboot = explicit_yes,
+            "unattended-upgrade::installonshutdown" if explicit_yes => {
+                set_blocker(
+                    &mut n.blocker,
+                    "Disable installation at shutdown before migration",
+                );
             }
             "unattended-upgrade::origins-pattern::"
             | "unattended-upgrade::allowed-origins::"
@@ -64,12 +73,26 @@ fn config(raw: &str) -> Native {
             _ => (),
         }
     }
-    n.enabled = periodic && n.interval != "0";
+    let interval_lower = n.interval.to_ascii_lowercase();
+    let (interval_enabled, interval_valid) =
+        if matches!(interval_lower.as_str(), "" | "false" | "no" | "off") {
+            (false, true)
+        } else if interval_lower == "always" {
+            (true, true)
+        } else if let Ok(days) = n.interval.parse::<u32>() {
+            (days > 0, true)
+        } else {
+            (true, false)
+        };
+    n.enabled = periodic && interval_enabled;
     if n.reboot {
-        n.blocker = Some("Disable unattended automatic reboot before migration".into())
+        set_blocker(
+            &mut n.blocker,
+            "Disable unattended automatic reboot before migration",
+        );
     }
-    if n.interval != "always" && n.interval.parse::<u32>().is_err() {
-        n.blocker = Some("Unsupported periodic update interval".into())
+    if !interval_valid {
+        set_blocker(&mut n.blocker, "Unsupported periodic update interval");
     }
     n.fingerprint = format!("{:x}", hash.finalize());
     n
@@ -250,5 +273,13 @@ mod tests {
                 .blocker
                 .is_some()
         );
+        assert!(
+            config("Unattended-Upgrade::Automatic-Reboot \"\";")
+                .blocker
+                .is_none()
+        );
+        assert!(!config("APT::Periodic::Unattended-Upgrade \"00\";").enabled);
+        assert!(!config("APT::Periodic::Unattended-Upgrade \"false\";").enabled);
+        assert!(!config("APT::Periodic::Unattended-Upgrade \"\";").enabled);
     }
 }
