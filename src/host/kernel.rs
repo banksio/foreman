@@ -94,6 +94,7 @@ fn removal_targets(
     packages: &BTreeMap<String, bool>,
     releases: &[Release<'_>],
     kept: &BTreeSet<&str>,
+    ubuntu: bool,
 ) -> Vec<String> {
     let kept_bases: BTreeSet<_> = releases
         .iter()
@@ -105,18 +106,25 @@ fn removal_targets(
         .iter()
         .filter(|release| !kept.contains(release.name))
     {
-        for kind in ["image", "headers", "modules", "modules-extra", "tools"] {
+        for kind in ["image", "headers", "modules", "modules-extra"] {
             possible.insert(format!("linux-{kind}-{}", release.name));
         }
         possible.insert(format!("linux-image-{}-unsigned", release.name));
+        if ubuntu {
+            possible.insert(format!("linux-tools-{}", release.name));
+        }
         if !kept_bases.contains(release.base) {
             possible.extend([
-                format!("linux-headers-{}", release.base),
                 format!("linux-headers-{}-common", release.base),
                 format!("linux-headers-{}-common-rpi", release.base),
                 format!("linux-kbuild-{}", release.base),
-                format!("linux-tools-{}", release.base),
             ]);
+            if ubuntu {
+                possible.extend([
+                    format!("linux-headers-{}", release.base),
+                    format!("linux-tools-{}", release.base),
+                ]);
+            }
         }
     }
     possible
@@ -130,6 +138,7 @@ fn retained<'a>(
     releases: &[Release<'a>],
     running: &'a str,
     keep_previous: usize,
+    ubuntu: bool,
 ) -> BTreeSet<&'a str> {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for release in releases {
@@ -147,10 +156,11 @@ fn retained<'a>(
         );
     }
     for release in releases {
-        let held_release = ["image", "headers", "modules", "modules-extra", "tools"]
+        let held_release = ["image", "headers", "modules", "modules-extra"]
             .iter()
             .any(|kind| packages.get(&format!("linux-{kind}-{}", release.name)) == Some(&true))
-            || packages.get(&format!("linux-image-{}-unsigned", release.name)) == Some(&true);
+            || packages.get(&format!("linux-image-{}-unsigned", release.name)) == Some(&true)
+            || (ubuntu && packages.get(&format!("linux-tools-{}", release.name)) == Some(&true));
         if held_release {
             kept.insert(release.name);
         }
@@ -197,8 +207,15 @@ pub fn kernels(ctx: &Context<'_>) -> AppResult<Report> {
             "Cannot verify the running kernel module directory",
         ));
     }
-    let kept = retained(&packages, &releases, running, settings.keep_previous);
-    let mut targets = removal_targets(&packages, &releases, &kept);
+    let ubuntu = super::ubuntu_profile(ctx);
+    let kept = retained(
+        &packages,
+        &releases,
+        running,
+        settings.keep_previous,
+        ubuntu,
+    );
+    let mut targets = removal_targets(&packages, &releases, &kept, ubuntu);
     targets.retain(|package| !ctx.config.apt.protected_packages.contains(package));
     if targets.is_empty() {
         return Ok(
@@ -242,11 +259,11 @@ mod tests {
             .keys()
             .filter_map(|name| installed_release(name))
             .collect();
-        let kept = retained(&packages, &releases, running, 0);
+        let kept = retained(&packages, &releases, running, 0, false);
         assert!(kept.contains("6.12.40+rpt-rpi-2712"));
         assert!(kept.contains("6.12.41+rpt-rpi-v8"));
         assert_eq!(
-            removal_targets(&packages, &releases, &kept),
+            removal_targets(&packages, &releases, &kept, false),
             [
                 "linux-headers-6.12.41+rpt-rpi-2712",
                 "linux-image-6.12.41+rpt-rpi-2712"
@@ -297,13 +314,13 @@ mod tests {
             .keys()
             .filter_map(|name| installed_release(name))
             .collect();
-        let kept = retained(&packages, &releases, running, 0);
+        let kept = retained(&packages, &releases, running, 0, true);
         // 6.8.0-50-lowlatency is the latest of its flavour, so base 6.8.0-50 stays shared.
         assert!(kept.contains("6.8.0-50-lowlatency"));
         // 6.8.0-48-generic has a held linux-tools package, so the release is retained.
         assert!(kept.contains("6.8.0-48-generic"));
         assert_eq!(
-            removal_targets(&packages, &releases, &kept),
+            removal_targets(&packages, &releases, &kept, true),
             [
                 "linux-headers-6.8.0-49",
                 "linux-headers-6.8.0-49-generic",
@@ -317,5 +334,9 @@ mod tests {
                 "linux-tools-6.8.0-50-generic",
             ]
         );
+        // With the ubuntu overlay disabled, Ubuntu-only header/tools packages are left untouched.
+        let debian_targets = removal_targets(&packages, &releases, &kept, false);
+        assert!(!debian_targets.iter().any(|p| p == "linux-headers-6.8.0-49"));
+        assert!(!debian_targets.iter().any(|p| p.starts_with("linux-tools-")));
     }
 }

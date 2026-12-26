@@ -1,6 +1,9 @@
 mod apt;
 pub(crate) use apt::automation::Apt;
 mod kernel;
+mod luks;
+mod power;
+mod storage;
 
 use crate::{AppResult, Context, Error, Outcome, Report, process};
 use regex::Regex;
@@ -8,13 +11,13 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::CString,
+    ffi::{CStr, CString, OsString},
     fs,
     os::unix::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     },
-    path::Path,
+    path::{Path, PathBuf},
     sync::LazyLock,
     thread,
     time::{Duration, Instant},
@@ -22,10 +25,68 @@ use std::{
 
 pub use apt::{upgrade, verify_apt_plan};
 pub use kernel::kernels;
+pub use luks::available as luks_available;
+pub use power::{available as power_available, check as power_check};
+pub use storage::available as storage_health_available;
 
 const MIB: u64 = 1024 * 1024;
 const BOOT: &str = "/boot/firmware";
+const BOOT_MOUNTS: &[&str] = &["/boot", "/boot/efi"];
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct UserInfo {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: PathBuf,
+}
+
+pub(crate) fn valid_username(user: &str) -> bool {
+    let bytes = user.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 32
+        && (bytes[0].is_ascii_lowercase() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(*b, b'_' | b'-'))
+}
+
+pub(crate) fn lookup_user(user: &str) -> Option<UserInfo> {
+    if !valid_username(user) {
+        return None;
+    }
+    let name = CString::new(user).ok()?;
+    let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut buf = vec![0u8; 4096];
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    loop {
+        let rc = unsafe {
+            libc::getpwnam_r(
+                name.as_ptr(),
+                pwd.as_mut_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE && buf.len() < 65536 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 || result.is_null() {
+            return None;
+        }
+        let entry = unsafe { pwd.assume_init() };
+        let home_bytes = unsafe { CStr::from_ptr(entry.pw_dir) }.to_bytes().to_vec();
+        return Some(UserInfo {
+            name: user.to_owned(),
+            uid: entry.pw_uid,
+            gid: entry.pw_gid,
+            home: PathBuf::from(OsString::from_vec(home_bytes)),
+        });
+    }
+}
 
 #[derive(Clone, Debug, JsonSchema, Serialize)]
 pub struct Host {
@@ -39,6 +100,37 @@ pub struct Host {
     pub bootloader: Option<String>,
 }
 
+fn detect_profile(
+    linux: bool,
+    keys: &BTreeMap<&str, &str>,
+    pi_model: Option<&str>,
+    rpi_issue: bool,
+) -> &'static str {
+    let id = keys.get("ID").copied().unwrap_or_default();
+    let id_like = |family: &str| {
+        keys.get("ID_LIKE")
+            .is_some_and(|families| families.split_whitespace().any(|item| item == family))
+    };
+    let pi_os = pi_model.is_some()
+        && (id == "raspbian"
+            || id == "debian"
+                && (rpi_issue
+                    || keys
+                        .get("PRETTY_NAME")
+                        .is_some_and(|name| name.contains("Raspberry Pi"))));
+    if !linux {
+        "unsupported"
+    } else if pi_os {
+        "raspberry-pi-os"
+    } else if id == "ubuntu" || id_like("ubuntu") {
+        "ubuntu"
+    } else if id == "debian" || id == "raspbian" || id_like("debian") {
+        "debian"
+    } else {
+        "linux"
+    }
+}
+
 impl Host {
     pub fn detect() -> Self {
         let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
@@ -47,33 +139,17 @@ impl Host {
             .filter_map(|line| line.split_once('='))
             .map(|(key, value)| (key, value.trim_matches(['"', '\''])))
             .collect();
-        let id = keys.get("ID").copied().unwrap_or_default();
         let pi_model = fs::read_to_string("/proc/device-tree/model")
             .ok()
             .map(|model| model.trim_matches('\0').trim().to_owned())
             .filter(|model| model.starts_with("Raspberry Pi"));
-        let pi_os = pi_model.is_some()
-            && (id == "raspbian"
-                || id == "debian"
-                    && (Path::new("/etc/rpi-issue").exists()
-                        || keys
-                            .get("PRETTY_NAME")
-                            .is_some_and(|name| name.contains("Raspberry Pi"))));
-        let profile = if !cfg!(target_os = "linux") {
-            "unsupported"
-        } else if pi_os {
-            "raspberry-pi-os"
-        } else if id == "debian"
-            || id == "raspbian"
-            || keys.get("ID_LIKE").is_some_and(|families| {
-                families.split_whitespace().any(|family| family == "debian")
-            })
-        {
-            "debian"
-        } else {
-            "linux"
-        };
-        let bootloader = pi_os
+        let profile = detect_profile(
+            cfg!(target_os = "linux"),
+            &keys,
+            pi_model.as_deref(),
+            Path::new("/etc/rpi-issue").exists(),
+        );
+        let bootloader = (profile == "raspberry-pi-os")
             .then(|| command_text("vcgencmd", &["bootloader_version"]))
             .flatten()
             .and_then(|output| output.lines().next().map(str::to_owned));
@@ -94,12 +170,16 @@ impl Host {
     }
 
     pub fn is_debian(&self) -> bool {
-        matches!(self.profile, "debian" | "raspberry-pi-os")
+        matches!(self.profile, "debian" | "ubuntu" | "raspberry-pi-os")
     }
 }
 
 fn pi_profile(ctx: &Context<'_>) -> bool {
     ctx.host.profile == "raspberry-pi-os" && ctx.module_enabled("raspberry-pi-os")
+}
+
+pub(crate) fn ubuntu_profile(ctx: &Context<'_>) -> bool {
+    ctx.host.profile == "ubuntu" && ctx.module_enabled("ubuntu")
 }
 
 fn command_text(name: &str, args: &[&str]) -> Option<String> {
@@ -308,6 +388,9 @@ pub fn preflight(ctx: &Context<'_>) -> AppResult<Report> {
     }
     warnings.extend(crate::updates::warnings(ctx));
     pi_power(ctx, &mut warnings)?;
+    power::check(ctx, &mut warnings)?;
+    storage::check(ctx, &mut warnings)?;
+    luks::preflight(ctx, &mut warnings)?;
     clock_safety(ctx, Duration::ZERO)?;
     network_safety(ctx, Duration::ZERO)?;
     let required = ctx.config.preflight.min_free_mb.saturating_mul(MIB);
@@ -318,17 +401,26 @@ pub fn preflight(ctx: &Context<'_>) -> AppResult<Report> {
                 "An APT cache clean may make enough space. Preview leaves the cache intact.".into(),
             );
         } else {
-            apt::clean()?;
+            apt::clean(ctx)?;
             root = filesystem("/")?;
         }
     }
+    let root_device = root.device;
     enforce_space("/", root, required)?;
+    let boot_required = ctx.config.preflight.min_free_boot_mb.saturating_mul(MIB);
+    let mut checked_devices = BTreeSet::from([root_device]);
     if pi_profile(ctx) && Path::new(BOOT).is_dir() {
-        enforce_space(
-            BOOT,
-            filesystem(BOOT)?,
-            ctx.config.preflight.min_free_boot_mb.saturating_mul(MIB),
-        )?;
+        let fs = filesystem(BOOT)?;
+        checked_devices.insert(fs.device);
+        enforce_space(BOOT, fs, boot_required)?;
+    }
+    for mount in BOOT_MOUNTS {
+        if Path::new(mount).is_dir() {
+            let fs = filesystem(mount)?;
+            if checked_devices.insert(fs.device) {
+                enforce_space(mount, fs, boot_required)?;
+            }
+        }
     }
     let mut report = Report::new(Outcome::Completed, "Preflight checks passed");
     report.warnings = warnings;
@@ -619,6 +711,8 @@ pub fn reboot_safety(ctx: &Context<'_>) -> AppResult<Vec<String>> {
     }
     let mut warnings = Vec::new();
     pi_power(ctx, &mut warnings)?;
+    power::check(ctx, &mut warnings)?;
+    luks::reboot_safety(ctx)?;
     reboot_clock_safety(ctx)?;
     for service in &ctx.config.reboot.watch_services {
         if !valid_unit(service) {
@@ -632,6 +726,46 @@ pub fn reboot_safety(ctx: &Context<'_>) -> AppResult<Vec<String>> {
             return Err(Error::blocked(format!("{service} is not enabled at boot")));
         }
     }
+    for (user, units) in &ctx.config.reboot.watch_user_services {
+        if !valid_username(user) {
+            return Err(Error::invalid(
+                "reboot.watch_user_services contains an invalid Linux username",
+            ));
+        }
+        if units.is_empty() {
+            continue;
+        }
+        if lookup_user(user).is_none() {
+            return Err(Error::blocked(format!(
+                "Watched user {user} does not exist"
+            )));
+        }
+        if command_text(
+            "loginctl",
+            &["show-user", "-p", "Linger", "--value", "--", user],
+        )
+        .as_deref()
+            != Some("yes")
+        {
+            return Err(Error::blocked(format!(
+                "User {user} does not have systemd lingering enabled (enable with sudo loginctl enable-linger {user})"
+            )));
+        }
+        for unit in units {
+            if !valid_unit(unit) {
+                return Err(Error::invalid(
+                    "reboot.watch_user_services contains an invalid systemd unit name",
+                ));
+            }
+            if !user_enabled_at_boot(user, unit)
+                && (unit.contains('.') || !user_enabled_at_boot(user, &format!("{unit}.socket")))
+            {
+                return Err(Error::blocked(format!(
+                    "User service {user}/{unit} is not enabled at boot"
+                )));
+            }
+        }
+    }
     validate_sshd(ctx, &mut warnings)?;
     Ok(warnings)
 }
@@ -639,19 +773,65 @@ pub fn reboot_safety(ctx: &Context<'_>) -> AppResult<Vec<String>> {
 fn enabled_at_boot(unit: &str) -> bool {
     let state = command_text("systemctl", &["is-enabled", "--", unit]);
     match state.as_deref() {
-        Some("enabled") => true,
-        Some("alias") => {
+        Some("enabled" | "generated") => true,
+        Some("alias") => matches!(
             command_text("systemctl", &["show", "-p", "Id", "--value", "--", unit])
                 .filter(|id| id != unit && valid_unit(id))
                 .and_then(|id| command_text("systemctl", &["is-enabled", "--", &id]))
-                .as_deref()
-                == Some("enabled")
-        }
+                .as_deref(),
+            Some("enabled" | "generated")
+        ),
         _ => false,
     }
 }
 
-fn valid_unit(unit: &str) -> bool {
+fn user_enabled_at_boot(user: &str, unit: &str) -> bool {
+    let machine = format!("{user}@.host");
+    let state = command_text(
+        "systemctl",
+        &["--machine", &machine, "--user", "is-enabled", "--", unit],
+    );
+    match state.as_deref() {
+        Some("enabled" | "generated") => true,
+        Some("alias") => matches!(
+            command_text(
+                "systemctl",
+                &[
+                    "--machine",
+                    &machine,
+                    "--user",
+                    "show",
+                    "-p",
+                    "Id",
+                    "--value",
+                    "--",
+                    unit,
+                ],
+            )
+            .filter(|id| id != unit && valid_unit(id))
+            .and_then(|id| {
+                command_text(
+                    "systemctl",
+                    &["--machine", &machine, "--user", "is-enabled", "--", &id],
+                )
+            })
+            .as_deref(),
+            Some("enabled" | "generated")
+        ),
+        _ => false,
+    }
+}
+
+fn user_unit_active(user: &str, unit: &str) -> bool {
+    let machine = format!("{user}@.host");
+    command_text(
+        "systemctl",
+        &["--machine", &machine, "--user", "is-active", "--", unit],
+    )
+    .is_some_and(|state| state == "active")
+}
+
+pub(crate) fn valid_unit(unit: &str) -> bool {
     !unit.is_empty()
         && !unit.starts_with('-')
         && unit
@@ -684,6 +864,34 @@ pub fn verify(ctx: &Context<'_>, expected: Option<&str>) -> AppResult<Report> {
         };
         if !active(service) && (service.contains('.') || !active(&format!("{service}.socket"))) {
             return Err(Error::failed(format!("{service} is inactive after reboot")));
+        }
+    }
+    for (user, units) in &ctx.config.reboot.watch_user_services {
+        if !valid_username(user) {
+            return Err(Error::invalid(
+                "reboot.watch_user_services contains an invalid Linux username",
+            ));
+        }
+        for unit in units {
+            if !valid_unit(unit) {
+                return Err(Error::invalid(
+                    "reboot.watch_user_services contains an invalid systemd unit name",
+                ));
+            }
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let active = user_unit_active(user, unit)
+                    || (!unit.contains('.') && user_unit_active(user, &format!("{unit}.socket")));
+                if active {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(Error::failed(format!(
+                        "User service {user}/{unit} is inactive after reboot"
+                    )));
+                }
+                thread::sleep(Duration::from_secs(2).min(deadline - Instant::now()));
+            }
         }
     }
     Ok(Report::new(
@@ -780,6 +988,19 @@ pub fn disk(ctx: &Context<'_>) -> AppResult<Report> {
 fn disk_report(ctx: &Context<'_>, measure_consumers: bool) -> AppResult<Report> {
     let settings = &ctx.config.disk;
     let mut paths = settings.paths.clone();
+    if settings.paths == crate::config::DiskConfig::default().paths
+        && let Ok(root) = filesystem("/")
+    {
+        for mount in BOOT_MOUNTS {
+            if Path::new(mount).is_dir()
+                && !paths.iter().any(|existing| existing == mount)
+                && let Ok(fs) = filesystem(mount)
+                && fs.device != root.device
+            {
+                paths.push((*mount).to_owned());
+            }
+        }
+    }
     if ctx.module_enabled("docker")
         && process::available("docker")
         && let Some(path) = command_text("docker", &["info", "--format", "{{.DockerRootDir}}"])
@@ -953,5 +1174,36 @@ mod tests {
         assert_eq!(lines.len(), STDERR_TAIL_LINES);
         assert_eq!(lines[0], "line 5 https://mirror.example");
         assert_eq!(lines[7], "line 12 https://mirror.example");
+    }
+
+    #[test]
+    fn detects_ubuntu_debian_and_pi_profiles_from_os_release() {
+        let ubuntu = BTreeMap::from([("ID", "ubuntu"), ("ID_LIKE", "debian")]);
+        assert_eq!(detect_profile(true, &ubuntu, None, false), "ubuntu");
+        let derivative = BTreeMap::from([("ID", "linuxmint"), ("ID_LIKE", "ubuntu debian")]);
+        assert_eq!(detect_profile(true, &derivative, None, false), "ubuntu");
+        let debian = BTreeMap::from([("ID", "debian")]);
+        assert_eq!(detect_profile(true, &debian, None, false), "debian");
+        let pi = BTreeMap::from([("ID", "debian"), ("PRETTY_NAME", "Debian GNU/Linux")]);
+        assert_eq!(
+            detect_profile(true, &pi, Some("Raspberry Pi 5 Model B"), true),
+            "raspberry-pi-os"
+        );
+        let other = BTreeMap::from([("ID", "fedora")]);
+        assert_eq!(detect_profile(true, &other, None, false), "linux");
+        assert_eq!(detect_profile(false, &ubuntu, None, false), "unsupported");
+    }
+
+    #[test]
+    fn validates_usernames_and_looks_up_root() {
+        assert!(valid_username("chromebook"));
+        assert!(valid_username("_service-1"));
+        assert!(!valid_username(""));
+        assert!(!valid_username("-bad"));
+        assert!(!valid_username("Alice"));
+        assert!(!valid_username("a@b"));
+        let root = lookup_user("root").unwrap();
+        assert_eq!(root.uid, 0);
+        assert!(lookup_user("foreman-no-such-user-999").is_none());
     }
 }

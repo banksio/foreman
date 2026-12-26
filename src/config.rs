@@ -13,6 +13,8 @@ pub struct Config {
     pub preflight: PreflightConfig,
     pub reboot: RebootConfig,
     pub kernels: KernelConfig,
+    pub luks: LuksConfig,
+    pub power: PowerConfig,
     pub compose: DockerConfig,
     pub disk: DiskConfig,
     pub maintenance: MaintenanceConfig,
@@ -20,11 +22,20 @@ pub struct Config {
     pub modules: BTreeMap<String, bool>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NeedrestartMode {
+    Auto,
+    List,
+    Host,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AptConfig {
     pub max_removals: usize,
     pub protected_packages: Vec<String>,
+    pub needrestart_mode: Option<NeedrestartMode>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -53,6 +64,7 @@ pub struct RebootConfig {
     pub mode: RebootMode,
     pub window: String,
     pub watch_services: Vec<String>,
+    pub watch_user_services: BTreeMap<String, Vec<String>>,
     pub cooldown_hours: u32,
     pub pending_days: u32,
 }
@@ -63,6 +75,7 @@ impl Default for RebootConfig {
             mode: RebootMode::Auto,
             window: "03:00-05:00".into(),
             watch_services: vec!["ssh".into()],
+            watch_user_services: BTreeMap::new(),
             cooldown_hours: 24,
             pending_days: 7,
         }
@@ -118,6 +131,29 @@ impl Default for KernelConfig {
         Self {
             remove_old: true,
             keep_previous: 1,
+        }
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LuksConfig {
+    pub require_paths: Vec<String>,
+    pub allow_unattended_reboot: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PowerConfig {
+    pub allow_on_battery: bool,
+    pub min_battery_percent: u8,
+}
+
+impl Default for PowerConfig {
+    fn default() -> Self {
+        Self {
+            allow_on_battery: true,
+            min_battery_percent: 30,
         }
     }
 }
@@ -235,6 +271,31 @@ impl Config {
             return Err(Error::invalid(
                 "reboot.pending_days must be 1–365 and cooldown_hours must be 0–8760",
             ));
+        }
+        for (user, units) in &self.reboot.watch_user_services {
+            if !crate::host::valid_username(user) {
+                return Err(Error::invalid(
+                    "reboot.watch_user_services contains an invalid Linux username",
+                ));
+            }
+            if units.iter().any(|unit| !crate::host::valid_unit(unit)) {
+                return Err(Error::invalid(
+                    "reboot.watch_user_services contains an invalid systemd unit name",
+                ));
+            }
+        }
+        if self
+            .luks
+            .require_paths
+            .iter()
+            .any(|path| !Path::new(path).is_absolute())
+        {
+            return Err(Error::invalid(
+                "luks.require_paths entries must be absolute paths or globs",
+            ));
+        }
+        if self.power.min_battery_percent > 100 {
+            return Err(Error::invalid("power.min_battery_percent must be 0–100"));
         }
         if self.preflight.min_free_mb > u64::MAX / 1_048_576
             || self.preflight.min_free_boot_mb > u64::MAX / 1_048_576
@@ -367,5 +428,65 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn drop_ins_merge_watch_user_services_without_overwriting_watch_services() {
+        let mut base: Value = toml::from_str(
+            r#"
+[apt]
+needrestart_mode = "list"
+
+[reboot]
+watch_services = ["ssh", "wg-quick@wg0"]
+
+[reboot.watch_user_services]
+alice = ["caddy.service"]
+
+[luks]
+require_paths = ["/dev/disk/by-id/usb-key-part1"]
+
+[power]
+allow_on_battery = true
+min_battery_percent = 30
+"#,
+        )
+        .unwrap();
+        let drop_in: Value = toml::from_str(
+            r#"
+[reboot.watch_user_services]
+bob = ["homeassistant.service"]
+"#,
+        )
+        .unwrap();
+        merge(&mut base, drop_in);
+        let cfg: Config = base.try_into().unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.apt.needrestart_mode, Some(NeedrestartMode::List));
+        assert_eq!(cfg.reboot.watch_services, ["ssh", "wg-quick@wg0"]);
+        assert_eq!(cfg.reboot.watch_user_services["alice"], ["caddy.service"]);
+        assert_eq!(
+            cfg.reboot.watch_user_services["bob"],
+            ["homeassistant.service"]
+        );
+        assert_eq!(cfg.luks.require_paths, ["/dev/disk/by-id/usb-key-part1"]);
+        assert_eq!(cfg.power.min_battery_percent, 30);
+    }
+
+    #[test]
+    fn rejects_invalid_luks_power_and_user_service_settings() {
+        let mut cfg = Config::default();
+        cfg.power.min_battery_percent = 101;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.luks.require_paths = vec!["relative/path".into()];
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.reboot
+            .watch_user_services
+            .insert("Bad User".into(), vec!["app.service".into()]);
+        assert!(cfg.validate().is_err());
     }
 }

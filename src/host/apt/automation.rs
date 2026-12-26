@@ -190,11 +190,12 @@ impl Provider for Apt {
                 "Would refresh indexes and run unattended-upgrade using native selection rules. Package counts unavailable in preview",
             ));
         }
-        validate_sources()?;
-        if audit()? {
+        let env = apt_env(ctx);
+        validate_sources(&env)?;
+        if audit(&env)? {
             return Err(Error::blocked("Resolve interrupted dpkg operations first"));
         }
-        refresh(ctx.progress, true)?;
+        refresh(ctx.progress, true, &env)?;
         let n = self.inspect(ctx)?;
         if n.blocker.is_some() || !n.owned || n.enabled {
             return Err(Error::blocked("Native automation settings changed"));
@@ -203,7 +204,7 @@ impl Provider for Apt {
             "/usr/bin/unattended-upgrade",
             &[],
             Duration::from_secs(14400),
-            APT_ENV,
+            &env,
         )?;
         if !result.success {
             if result.stdout.contains("Cache lock can not be acquired")
@@ -217,7 +218,7 @@ impl Provider for Apt {
                 &result.stderr,
             ));
         }
-        if audit()? {
+        if audit(&env)? {
             return Err(Error::failed(
                 "Package verification failed. Review dpkg --audit",
             ));
