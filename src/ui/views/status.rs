@@ -5,7 +5,7 @@ use crate::{
     schedule::{self, Entry},
 };
 
-const PHASES: [&str; 9] = [
+const PHASES: [&str; 10] = [
     "preflight",
     "upgrade",
     "updates",
@@ -14,6 +14,7 @@ const PHASES: [&str; 9] = [
     "kernels",
     "workloads",
     "compose",
+    "podman",
     "disk",
 ];
 
@@ -42,6 +43,9 @@ fn module_state(ctx: &Context<'_>, m: &ModuleStatus) -> (&'static str, Tone, &'s
         _ if m.id == "docker" && !ctx.config.compose.enabled => {
             ("Disabled", Muted, "Compose disabled")
         }
+        _ if m.id == "podman" && !ctx.config.podman.enabled => {
+            ("Disabled", Muted, "Podman disabled")
+        }
         _ if (m.id == "webhook" && ctx.config.notifications.webhook_url_file.is_none())
             || (m.id == "heartbeat" && ctx.config.notifications.heartbeat_url_file.is_none()) =>
         {
@@ -52,6 +56,7 @@ fn module_state(ctx: &Context<'_>, m: &ModuleStatus) -> (&'static str, Tone, &'s
             Muted,
             match m.id {
                 "docker" => "Docker or Compose unavailable",
+                "podman" => "Podman unavailable",
                 "systemd" => "No running system manager",
                 "webhook" | "heartbeat" => "curl unavailable",
                 "ubuntu" => "Not an Ubuntu host",
@@ -249,6 +254,14 @@ impl View {
                     .push("Review Compose projects with foreman docker stacks --attention".into());
             }
         }
+        if let Some(list) = &s.podman {
+            if list.discovery_error.is_some() {
+                alerts.push("Podman discovery unavailable".into())
+            }
+            if list.units.iter().any(|r| r.needs_attention()) {
+                alerts.push("Review Podman Quadlets with foreman podman units --attention".into());
+            }
+        }
         if s.disk.outcome.exit() != 0 {
             alerts.push(s.disk.summary.clone())
         }
@@ -388,6 +401,22 @@ impl View {
         } else if let Some(m) = s.providers.iter().find(|m| m.id == "docker") {
             let (state, tone, reason) = module_state(ctx, m);
             self.field("Docker Compose", format!("{state} · {reason}"), tone);
+        }
+        if let Some(list) = &s.podman {
+            if self.term.verbose {
+                self.podman_units(ctx.err, list, list.units.len())
+            } else {
+                self.heading(&format!("Podman Quadlets · {} mode", list.mode.as_str()));
+                self.podman_discovery(ctx.err, list);
+                self.podman_summary(list);
+                self.exact("foreman podman units");
+            }
+        } else if let Some(m) = s.providers.iter().find(|m| m.id == "podman") {
+            if s.docker.is_some() {
+                self.space();
+            }
+            let (state, tone, reason) = module_state(ctx, m);
+            self.field("Podman Quadlets", format!("{state} · {reason}"), tone);
         }
         if let Some(event) = s.notifications.latest_event() {
             use crate::notify::Kind;

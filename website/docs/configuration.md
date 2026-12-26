@@ -26,13 +26,16 @@ Foreman reads the main file, then drop-ins in lexical order, then the dedicated 
 | `compose` | `registry_config` | Optional absolute path to a root-controlled Docker configuration directory. |
 | `compose` | `health_timeout`, `settle`, `boot_settle` | 180 seconds to reach stable health, 15 seconds of observation, and a 60-second Docker boot settle period. |
 | `compose` | `prune_dangling`, `prune_tagged_days` | Dangling cleanup enabled for eligible runs. A value of zero disables age-based tagged cleanup. |
-| `disk` | `paths`, `warn_percent`, `critical_percent` | Root, `/boot/firmware` if present, and any separate `/boot` or `/boot/efi` mounts under default paths, with thresholds at 85% and 95% for both byte and inode use. |
-| `disk` | `consumers` | `/var/cache/apt`, `/var/log`, `/var/lib/docker`, `/home`, `/root`, and `/tmp`. |
+| `podman` | `enabled`, `mode` | Enabled where `podman` and `systemd` are available. Mode defaults to `"managed"` (explicit Quadlet enrollment with drift checks and image-ID rollback); `"auto-update"` delegates pulls and rollback to `podman auto-update`. |
+| `podman` | `users`, `exclude` | Empty lists. `users` explicitly selects rootless Linux users to inspect and maintain (otherwise lingering users with Quadlets are discovered automatically); `exclude` skips matching `<scope>/<name>` unit IDs. |
+| `podman` | `health_timeout`, `settle`, `prune_dangling` | 180 seconds to reach stable health, 15 seconds of settle observation, and dangling image pruning after eligible updates. |
+| `disk` | `paths`, `warn_percent`, `critical_percent` | Root, `/boot/firmware` if present, and any separate `/boot` or `/boot/efi` mounts under default paths (plus `/var/lib/containers` and rootless Podman storage when `podman` is active), with thresholds at 85% and 95% for both byte and inode use. |
+| `disk` | `consumers` | `/var/cache/apt`, `/var/log`, `/var/lib/docker`, `/home`, `/root`, and `/tmp`, plus active Podman storage directories when present. |
 | `maintenance` | `workloads_after_host_failure` | Disabled. |
 | `notifications` | credential file paths and `heartbeat_schedule` | Disabled until configured. |
 | `notifications` | `stale_reboot_days` | Three days. |
 
-For example, watch lingering user units, require a USB keyfile device before unattended reboots on a LUKS host, and set a battery floor:
+For example, watch lingering user units, require a USB keyfile device before unattended reboots on a LUKS host, configure Podman Quadlet mode, and set a battery floor:
 
 ```toml
 [apt]
@@ -47,6 +50,10 @@ require_paths = ["/dev/disk/by-id/usb-example-part1"]
 [power]
 allow_on_battery = true
 min_battery_percent = 30
+
+[podman]
+mode = "managed"
+users = ["operator"]
 ```
 
 ## Data on disk
@@ -55,7 +62,7 @@ min_battery_percent = 30
 | --- | --- |
 | `/etc/foreman/config.toml`, `/etc/foreman/conf.d/` | Main settings and overrides. |
 | `/etc/foreman/modules.toml` | Module enablement. |
-| `/etc/foreman/schedules/`, `/etc/foreman/stacks.d/` | Named jobs and explicit Compose enrollments. |
-| `/var/lib/foreman/` | Versioned cycle and run records, schedule outcomes, reboot observations, notification state, and image recovery records. |
+| `/etc/foreman/schedules/`, `/etc/foreman/stacks.d/`, `/etc/foreman/podman.d/` | Named jobs, explicit Compose enrollments, and explicit Podman Quadlet enrollments. |
+| `/var/lib/foreman/` | Versioned cycle and run records, schedule outcomes, reboot observations, notification state, and Docker/Podman image recovery records. |
 
-Use the CLI for schedule, enrollment and module changes. Keep credentials in individually protected files or Docker credentials configured under the administrative trust boundary.
+Use the CLI for schedule, enrollment and module changes. Keep credentials in individually protected files or container credentials configured under the administrative trust boundary.

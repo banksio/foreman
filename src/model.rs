@@ -180,6 +180,8 @@ pub enum Step {
     Kernels,
     Workloads,
     Compose,
+    /// Run Podman Quadlet maintenance.
+    Podman,
     Disk,
 }
 
@@ -194,6 +196,7 @@ impl Step {
             Self::Kernels => "kernels",
             Self::Workloads => "workloads",
             Self::Compose => "compose",
+            Self::Podman => "podman",
             Self::Disk => "disk",
         }
     }

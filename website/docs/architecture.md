@@ -16,6 +16,7 @@ Foreman uses bundled Rust providers. The core chooses applicable providers, orde
 | Power | Battery-backed host policy enforcing discharge thresholds without affecting battery-less systems. |
 | Storage health | Extensible preflight storage wear checks (starting with eMMC `life_time` and `pre_eol_info`). |
 | Docker | Compose discovery and enrollment, workload updates, health checks, and image recovery. |
+| Podman | Rootful and rootless Quadlet discovery, privilege-dropped execution, `managed` and `auto-update` modes, image-ID rollback, and container storage reporting. |
 | Notifications | Configured event delivery and scheduled-job heartbeats. |
 
 A manual run, scheduled job, or preview goes through the same phase definitions. Preview tells providers to plan or observe. When Foreman needs to wait or reboot, it persists the cycle and checks the saved context again before returning to mutation. Independent reporting has its own observations.

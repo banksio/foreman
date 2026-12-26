@@ -92,6 +92,11 @@
           "description": "Run enrolled host update categories without rebooting.",
           "type": "string",
           "const": "updates"
+        },
+        {
+          "description": "Run Podman Quadlet maintenance.",
+          "type": "string",
+          "const": "podman"
         }
       ]
     }

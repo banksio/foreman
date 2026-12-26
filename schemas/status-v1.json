@@ -51,6 +51,16 @@
     "notifications": {
       "$ref": "#/$defs/State"
     },
+    "podman": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UnitList"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "providers": {
       "type": "array",
       "items": {
@@ -755,6 +765,13 @@
         "finished"
       ]
     },
+    "PodmanMode": {
+      "type": "string",
+      "enum": [
+        "managed",
+        "auto-update"
+      ]
+    },
     "Policy": {
       "type": "string",
       "enum": [
@@ -1116,7 +1133,208 @@
           "description": "Run enrolled host update categories without rebooting.",
           "type": "string",
           "const": "updates"
+        },
+        {
+          "description": "Run Podman Quadlet maintenance.",
+          "type": "string",
+          "const": "podman"
         }
+      ]
+    },
+    "UnitList": {
+      "type": "object",
+      "properties": {
+        "discovery_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/PodmanMode"
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnitStatus"
+          }
+        }
+      },
+      "required": [
+        "schema_version",
+        "mode",
+        "units"
+      ]
+    },
+    "UnitResult": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "health": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "image": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "new_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "old_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "warnings": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "outcome",
+        "reason",
+        "at"
+      ]
+    },
+    "UnitStatus": {
+      "type": "object",
+      "properties": {
+        "auto_update_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "container_name": {
+          "type": "string"
+        },
+        "eligibility": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "enrolled": {
+          "type": "boolean"
+        },
+        "health": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "image": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_checked": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "last_result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnitResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "local_image": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "monitoring": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "quadlet_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recovery_pending": {
+          "type": "boolean"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "service_unit": {
+          "type": "string"
+        },
+        "update_policy": {
+          "type": "string"
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "scope",
+        "name",
+        "service_unit",
+        "container_name",
+        "local_image",
+        "mode",
+        "update_policy",
+        "enrolled",
+        "enabled",
+        "monitoring",
+        "health",
+        "eligibility",
+        "warnings",
+        "recovery_pending"
       ]
     }
   }

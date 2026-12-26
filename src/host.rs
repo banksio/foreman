@@ -1008,6 +1008,15 @@ fn disk_report(ctx: &Context<'_>, measure_consumers: bool) -> AppResult<Report> 
     {
         paths.push(path);
     }
+    let mut podman_storage = Vec::new();
+    if ctx.module_enabled("podman") {
+        for path in crate::podman::storage_paths(ctx) {
+            if let Some(text) = path.to_str() {
+                paths.push(text.to_owned());
+                podman_storage.push(text.to_owned());
+            }
+        }
+    }
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
     let mut warnings = Vec::new();
@@ -1043,7 +1052,13 @@ fn disk_report(ctx: &Context<'_>, measure_consumers: bool) -> AppResult<Report> 
     let mut consumers = Vec::new();
     if measure_consumers {
         let deadline = Instant::now() + Duration::from_secs(180);
-        for path in &settings.consumers {
+        let mut consumer_paths: Vec<String> = settings.consumers.clone();
+        for path in podman_storage {
+            if !consumer_paths.contains(&path) {
+                consumer_paths.push(path);
+            }
+        }
+        for path in &consumer_paths {
             if !Path::new(path).exists() {
                 continue;
             }
@@ -1064,7 +1079,7 @@ fn disk_report(ctx: &Context<'_>, measure_consumers: bool) -> AppResult<Report> 
                     .next()
                     .and_then(|value| value.parse::<u64>().ok())
                 {
-                    consumers.push((path, kib.saturating_mul(1024)));
+                    consumers.push((path.clone(), kib.saturating_mul(1024)));
                 }
                 if !result.success {
                     warnings.push(format!(
@@ -1075,7 +1090,7 @@ fn disk_report(ctx: &Context<'_>, measure_consumers: bool) -> AppResult<Report> 
                 warnings.push(format!("Cannot measure directory {path}"));
             }
         }
-        consumers.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        consumers.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     }
     let summary = if rows.is_empty() {
         "No readable filesystems".into()
