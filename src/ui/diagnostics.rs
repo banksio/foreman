@@ -23,6 +23,15 @@ impl Terminal {
             &error.message,
             error.outcome.into(),
         );
+        if self.verbose
+            && let Some(lines) = error.details["stderr"].as_array()
+        {
+            for line in lines {
+                if let Some(text) = line.as_str() {
+                    view.field("Error output", text, Normal);
+                }
+            }
+        }
         view.guidance(error.outcome);
         stderr(&view.text);
     }

@@ -105,15 +105,17 @@ fn removal_targets(
         .iter()
         .filter(|release| !kept.contains(release.name))
     {
-        for kind in ["image", "headers", "modules", "modules-extra"] {
+        for kind in ["image", "headers", "modules", "modules-extra", "tools"] {
             possible.insert(format!("linux-{kind}-{}", release.name));
         }
         possible.insert(format!("linux-image-{}-unsigned", release.name));
         if !kept_bases.contains(release.base) {
             possible.extend([
+                format!("linux-headers-{}", release.base),
                 format!("linux-headers-{}-common", release.base),
                 format!("linux-headers-{}-common-rpi", release.base),
                 format!("linux-kbuild-{}", release.base),
+                format!("linux-tools-{}", release.base),
             ]);
         }
     }
@@ -145,7 +147,7 @@ fn retained<'a>(
         );
     }
     for release in releases {
-        let held_release = ["image", "headers", "modules", "modules-extra"]
+        let held_release = ["image", "headers", "modules", "modules-extra", "tools"]
             .iter()
             .any(|kind| packages.get(&format!("linux-{kind}-{}", release.name)) == Some(&true))
             || packages.get(&format!("linux-image-{}-unsigned", release.name)) == Some(&true);
@@ -258,6 +260,62 @@ mod tests {
         assert_eq!(
             newer("6.1.0-3-arm64", releases.into_iter()).unwrap().name,
             "6.1.0-30-arm64"
+        );
+    }
+
+    #[test]
+    fn removes_ubuntu_headers_and_tools_while_preserving_shared_bases() {
+        let packages: BTreeMap<_, _> = [
+            ("linux-image-6.8.0-51-generic", false),
+            ("linux-headers-6.8.0-51", false),
+            ("linux-headers-6.8.0-51-generic", false),
+            ("linux-tools-6.8.0-51", false),
+            ("linux-tools-6.8.0-51-generic", false),
+            ("linux-image-6.8.0-50-generic", false),
+            ("linux-headers-6.8.0-50", false),
+            ("linux-headers-6.8.0-50-generic", false),
+            ("linux-image-6.8.0-50-lowlatency", false),
+            ("linux-headers-6.8.0-50-lowlatency", false),
+            ("linux-tools-6.8.0-50", false),
+            ("linux-tools-6.8.0-50-generic", false),
+            ("linux-image-6.8.0-49-generic", false),
+            ("linux-modules-6.8.0-49-generic", false),
+            ("linux-modules-extra-6.8.0-49-generic", false),
+            ("linux-headers-6.8.0-49", false),
+            ("linux-headers-6.8.0-49-generic", false),
+            ("linux-tools-6.8.0-49", false),
+            ("linux-tools-6.8.0-49-generic", false),
+            ("linux-image-6.8.0-48-generic", false),
+            ("linux-tools-6.8.0-48", false),
+            ("linux-tools-6.8.0-48-generic", true),
+        ]
+        .into_iter()
+        .map(|(name, held)| (name.to_owned(), held))
+        .collect();
+        let running = "6.8.0-51-generic";
+        let releases: Vec<_> = packages
+            .keys()
+            .filter_map(|name| installed_release(name))
+            .collect();
+        let kept = retained(&packages, &releases, running, 0);
+        // 6.8.0-50-lowlatency is the latest of its flavour, so base 6.8.0-50 stays shared.
+        assert!(kept.contains("6.8.0-50-lowlatency"));
+        // 6.8.0-48-generic has a held linux-tools package, so the release is retained.
+        assert!(kept.contains("6.8.0-48-generic"));
+        assert_eq!(
+            removal_targets(&packages, &releases, &kept),
+            [
+                "linux-headers-6.8.0-49",
+                "linux-headers-6.8.0-49-generic",
+                "linux-headers-6.8.0-50-generic",
+                "linux-image-6.8.0-49-generic",
+                "linux-image-6.8.0-50-generic",
+                "linux-modules-6.8.0-49-generic",
+                "linux-modules-extra-6.8.0-49-generic",
+                "linux-tools-6.8.0-49",
+                "linux-tools-6.8.0-49-generic",
+                "linux-tools-6.8.0-50-generic",
+            ]
         );
     }
 }
