@@ -10,6 +10,7 @@ require_clock_sync = true
 [apt]
 max_removals = 0
 protected_packages = []
+# needrestart_mode = "list" # "auto" | "list" | "host" (defaults to "list" on Ubuntu, "auto" otherwise)
 
 [reboot]
 mode = "auto"
@@ -18,9 +19,20 @@ watch_services = ["ssh"]
 cooldown_hours = 24
 pending_days = 7
 
+# [reboot.watch_user_services]
+# operator = ["caddy.service"]
+
 [kernels]
 remove_old = true
 keep_previous = 1
+
+[luks]
+require_paths = []
+allow_unattended_reboot = false
+
+[power]
+allow_on_battery = true
+min_battery_percent = 30
 
 [compose]
 managed_root = "/srv/foreman"

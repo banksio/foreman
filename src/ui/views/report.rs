@@ -254,6 +254,11 @@ impl View {
             }
         }
         if self.term.verbose {
+            let phased = array(d, "phased");
+            if !phased.is_empty() {
+                let names: Vec<_> = phased.iter().map(string).collect();
+                self.field("Phased updates", names.join(", "), Info)
+            }
             for line in array(d, "stderr") {
                 self.field("Error output", string(line), Normal)
             }

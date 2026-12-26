@@ -7,10 +7,14 @@ Foreman uses bundled Rust providers. The core chooses applicable providers, orde
 
 | Provider family | Contribution |
 | --- | --- |
-| Linux | Host and boot identification, preflight observations, and disk measurements. |
-| systemd | Scheduled jobs, deferred continuation and boot-time resume. |
+| Linux | Host and boot identification, preflight observations, separate `/boot` and `/boot/efi` checks, and disk measurements. |
+| systemd | Scheduled jobs, suspend and lid-switch inhibition during mutating runs, deferred continuation, lingering user service checks, and boot-time resume. |
 | Debian | APT maintenance, package-related reboot signals, and kernel inventory and cleanup. |
+| Ubuntu | Thin overlay on `debian` adding phased-update visibility, `needrestart` list default, and Ubuntu kernel header/tools cleanup. |
 | Raspberry Pi OS | Pi-specific power and firmware checks on top of the Debian package provider. |
+| LUKS | Auto-detected `/etc/crypttab` protection and pre-reboot unlock safety (passphrase, TPM2/Clevis, keyfile, and custom `keyscript=`). |
+| Power | Battery-backed host policy enforcing discharge thresholds without affecting battery-less systems. |
+| Storage health | Extensible preflight storage wear checks (starting with eMMC `life_time` and `pre_eol_info`). |
 | Docker | Compose discovery and enrollment, workload updates, health checks, and image recovery. |
 | Notifications | Configured event delivery and scheduled-job heartbeats. |
 

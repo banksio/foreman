@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+- Add the `ubuntu` overlay module on `debian` with Ubuntu detection, phased-update visibility, configurable `[apt] needrestart_mode` (defaulting to `"list"` on Ubuntu), and Ubuntu kernel package cleanup gating.
+- Harden Linux and systemd maintenance with automatic `/boot` and `/boot/efi` space and disk monitoring, expanded protected packages (`cryptsetup`, `cryptsetup-initramfs`, `lvm2`, `wpasupplicant`, `wireguard-tools`), `systemd-inhibit` sleep/idle/lid locking across mutating runs, and `[reboot.watch_user_services]` lingering user unit checks.
+- Add the auto-detected `luks` module for `/etc/crypttab` package protection and pre-reboot unlock verification (passphrase blocking, TPM2/Clevis/keyfile checks, and custom `keyscript=` with `[luks] require_paths` or `allow_unattended_reboot`).
+- Add the auto-detected `power` module for battery-backed hosts (`type == Battery`), enforcing `[power] min_battery_percent` and `allow_on_battery` without false blocks on battery-less hardware.
+- Add the auto-detected `storage-health` module with an extensible probe interface and eMMC `life_time` / `pre_eol_info` wear thresholds.
+
 ## 0.5.1
 
 - Fix APT progress option ordering so `-o APT::Status-Fd=3` always precedes `--` during guarded kernel purges.

@@ -161,3 +161,95 @@ pub fn clear_window(ctx: &Context<'_>) -> AppResult<()> {
     }
     Ok(())
 }
+
+const INHIBIT_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin";
+
+fn inhibit_args() -> &'static [&'static str] {
+    &[
+        "--what=sleep:idle:handle-lid-switch",
+        "--who=Foreman",
+        "--why=Foreman maintenance in progress",
+        "--mode=block",
+        "--",
+        "cat",
+    ]
+}
+
+pub struct Inhibitor {
+    stdin: Option<std::process::ChildStdin>,
+    child: std::process::Child,
+}
+
+impl Inhibitor {
+    fn spawn(program: &str, args: &[&str]) -> std::io::Result<Self> {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(program)
+            .args(args)
+            .env_clear()
+            .env("PATH", INHIBIT_PATH)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdin = child.stdin.take();
+        Ok(Self { stdin, child })
+    }
+}
+
+impl Drop for Inhibitor {
+    fn drop(&mut self) {
+        // Closing stdin sends EOF to `cat`, causing systemd-inhibit to release cleanly.
+        drop(self.stdin.take());
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => break,
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub fn inhibit(ctx: &Context<'_>) -> Option<Inhibitor> {
+    if ctx.dry_run || !ctx.module_enabled("systemd") || !process::available("systemd-inhibit") {
+        return None;
+    }
+    match Inhibitor::spawn("systemd-inhibit", inhibit_args()) {
+        Ok(guard) => Some(guard),
+        Err(error) => {
+            ctx.err.warn(&format!(
+                "Could not acquire systemd sleep inhibitor: {error}"
+            ));
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inhibit_args_cover_sleep_idle_and_lid_switch_without_blocking_reboot() {
+        let args = inhibit_args();
+        assert!(args.contains(&"--what=sleep:idle:handle-lid-switch"));
+        assert!(!args.iter().any(|arg| arg.contains("shutdown")));
+        assert_eq!(args.last(), Some(&"cat"));
+    }
+
+    #[test]
+    fn inhibitor_releases_child_promptly_on_drop() {
+        let mut guard = Inhibitor::spawn("cat", &[]).unwrap();
+        assert!(guard.child.try_wait().unwrap().is_none());
+        let pid = guard.child.id() as libc::pid_t;
+        drop(guard);
+        // Process has already been reaped on Drop; kill(pid, 0) should report ESRCH.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    }
+}

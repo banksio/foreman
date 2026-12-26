@@ -281,7 +281,7 @@ pub fn run(
         reject_pending(ctx)?;
     }
 
-    if !ctx.dry_run
+    let mutating = !ctx.dry_run
         && matches!(
             step,
             Step::Upgrade
@@ -290,10 +290,15 @@ pub fn run(
                 | Step::Compose
                 | Step::Workloads
                 | Step::Reboot
-        )
-    {
+        );
+    if mutating {
         systemd::require_legacy_resolution(ctx)?;
     }
+    let _inhibitor = if mutating {
+        systemd::inhibit(ctx)
+    } else {
+        None
+    };
     crate::ui::run_header(
         ctx,
         step,
@@ -301,7 +306,14 @@ pub fn run(
         options.reboot_now,
         false,
     );
-    let report = match step {
+    let mut power_warnings = Vec::new();
+    if matches!(
+        step,
+        Step::Updates | Step::Kernels | Step::Compose | Step::Workloads
+    ) {
+        host::power_check(ctx, &mut power_warnings)?;
+    }
+    let mut report = match step {
         Step::Upgrade => {
             let preflight = Report::from_result(providers::run(ctx, Step::Preflight, None));
 
@@ -322,6 +334,10 @@ pub fn run(
         )?,
         _ => Report::from_result(providers::run(ctx, step, stack)),
     };
+    if !power_warnings.is_empty() {
+        power_warnings.extend(report.warnings);
+        report.warnings = power_warnings;
+    }
     if matches!(step, Step::Compose | Step::Workloads)
         && let Err(error) = notify::rollback(ctx, &report)
     {
@@ -455,6 +471,7 @@ fn full(
     if !ctx.dry_run {
         systemd::require_legacy_resolution(ctx)?;
     }
+    let _inhibitor = systemd::inhibit(ctx);
     crate::ui::run_header(ctx, Step::Cycle, cycle.mode, options.reboot_now, continuing);
     cycle.resume_invocation_id = if resume_only {
         std::env::var("INVOCATION_ID").ok()

@@ -43,6 +43,34 @@ const MODULES: &[Module] = &[
         resource: None,
     },
     Module {
+        id: "ubuntu",
+        phases: &[Step::Preflight, Step::Upgrade, Step::Kernels],
+        requires: &["debian"],
+        command_group: None,
+        resource: None,
+    },
+    Module {
+        id: "luks",
+        phases: &[Step::Preflight, Step::Reboot],
+        requires: &["linux"],
+        command_group: None,
+        resource: None,
+    },
+    Module {
+        id: "power",
+        phases: &[Step::Preflight, Step::Reboot],
+        requires: &["linux"],
+        command_group: None,
+        resource: None,
+    },
+    Module {
+        id: "storage-health",
+        phases: &[Step::Preflight],
+        requires: &["linux"],
+        command_group: None,
+        resource: None,
+    },
+    Module {
         id: "docker",
         phases: &[Step::Workloads, Step::Compose, Step::Disk],
         requires: &["linux"],
@@ -118,6 +146,10 @@ fn available(ctx: &Context<'_>, id: &str) -> bool {
         "systemd" => ctx.host.systemd,
         "debian" => ctx.host.is_debian(),
         "raspberry-pi-os" => ctx.host.profile == "raspberry-pi-os",
+        "ubuntu" => ctx.host.profile == "ubuntu",
+        "luks" => host::luks_available(),
+        "power" => host::power_available(),
+        "storage-health" => host::storage_health_available(),
         "docker" => {
             static DOCKER: OnceLock<bool> = OnceLock::new();
             ctx.config.compose.enabled && *DOCKER.get_or_init(docker::available)
