@@ -36,7 +36,7 @@ npm run start
 
 ## Release
 
-Use Conventional Commits and the Git Flow branch model in the repository's agent guide. After merging a release into `main`, push its annotated `vMAJOR.MINOR.PATCH` tag. The release workflow tests and builds both architectures against Debian 12 and validates the packages. Once both builds pass, it generates GitHub release notes from Conventional Commits since the previous release, signs the standalone binaries, and publishes the complete release with checksums. [Repository agent guide](https://github.com/banksio/foreman/blob/main/AGENTS.md)
+Use Conventional Commits and the Git Flow branch model in the repository's agent guide. After merging a release into `main`, push its annotated `vMAJOR.MINOR.PATCH` tag. The release workflow tests and builds both architectures against Debian 12 and validates the packages. Once both builds pass, it generates GitHub release notes from Conventional Commits since the previous release, signs the standalone binaries, and publishes the complete release with checksums. After publication, update the GitHub release title and opening summary manually with a descriptive headline while leaving the tag and signed assets untouched. [Repository agent guide](https://github.com/banksio/foreman/blob/main/AGENTS.md)
 
 ## Standalone release signing
 

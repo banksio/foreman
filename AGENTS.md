@@ -6,6 +6,7 @@
 - Use Git Flow where repository permissions and branch protection allow it. Keep `main` releasable and use `develop` to integrate work. Branch features and routine fixes from `develop` as `feature/<name>` or `fix/<name>`, then open a pull request into `develop`.
 - Cut `release/<version>` from `develop` for stabilization. Merge it into `main` and back into `develop`. Cut `hotfix/<version>` from `main` for urgent production fixes and merge into both branches. Use the repository's pull request and review rules for those merges.
 - Always tag releases on the corresponding `main` commit with an annotated semantic version tag, such as `v0.1.0`. Push the tag explicitly. Keep the tag, Cargo manifest, lockfile, changelog, and installer default in agreement. Treat pushed release tags and assets as immutable.
+- Write descriptive headlines for GitHub releases manually rather than relying on bare version titles. After the signed release workflow publishes a tag, edit the GitHub release title (for example, `Foreman 0.5.1 — Bugfixes and failure diagnostics`) and opening summary while keeping the tag and signed assets immutable.
 - If only the protected default branch is available, work on a short-lived branch and open a pull request into that branch. Resume the Git Flow model when the integration branch is available.
 
 ## Code and validation
