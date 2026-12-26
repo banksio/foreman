@@ -45,7 +45,7 @@ struct Record {
 }
 fn mounts(live: &[Container], e: &Enrollment) -> AppResult<BTreeMap<String, BTreeSet<String>>> {
     let mut by_service = BTreeMap::new();
-    let inputs = input::audit(e)?;
+    let resources = input::resource_files(e)?;
     for c in live {
         let name = c
             .service()
@@ -55,7 +55,8 @@ fn mounts(live: &[Container], e: &Enrollment) -> AppResult<BTreeMap<String, BTre
             let path = Path::new(&mount.source);
             let source = if mount.kind == "volume" {
                 mount.name.clone()
-            } else if inputs.iter().any(|f| f.path == path) && path.starts_with(&e.workdir) {
+            } else if resources.contains(path) && path.starts_with(&e.workdir) && path != e.workdir
+            {
                 format!("input/{}", files::relative(e, path)?.display())
             } else {
                 mount.source.clone()
@@ -123,7 +124,11 @@ fn deploy(ctx: &Context, engine: &Engine, record: &Record, e: &Enrollment) -> Ap
         ..Default::default()
     };
     while Instant::now() < deadline && !process::interrupted() {
-        let live = engine.containers(Some(&e.project), true, 25)?;
+        let Ok(live) = engine.containers(Some(&e.project), true, 25) else {
+            stable = None;
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        };
         let ids = live.iter().map(|c| c.id.clone()).collect();
         if identity != ids {
             stable = None;
@@ -222,6 +227,10 @@ pub(super) fn apply(ctx: &Context, r: &Review) -> AppResult<Report> {
     let parent = r.destination.parent().unwrap();
     files::ensure_dir(parent, 0o750)?;
     fs::DirBuilder::new().mode(0o750).create(&r.destination)?;
+    if crate::is_root() {
+        std::os::unix::fs::chown(&r.destination, Some(0), Some(0))?;
+    }
+    fs::set_permissions(&r.destination, fs::Permissions::from_mode(0o750))?;
     let stage = (|| -> AppResult<Record> {
         r.files.write(&r.destination, Some(&files::overlay(r)?))?;
         target.observed_inputs = input::audit(&target)?;
@@ -357,6 +366,21 @@ pub(in crate::docker) fn rollback(
             "Recreates containers. Data volumes and the managed copy are retained.".into(),
         ],
     );
+    record.original.apply_input_policy(ctx);
+    if files::collect(&record.original)?.hash() != record.fingerprint {
+        return Err(Error::blocked(format!(
+            "Original deployment inputs changed. Restore the protected backup at {} before retrying",
+            backup.join("inputs").display()
+        )));
+    }
+    let engine = Engine::new(record.original.registry(ctx))?;
+    for (reference, image) in &record.images {
+        if engine.image(reference)?.id != *image {
+            return Err(Error::blocked(
+                "Restore original image tags before rollback",
+            ));
+        }
+    }
     let Some(value) = confirm else {
         return Ok(Report::new(
             Outcome::Unchanged,
@@ -370,18 +394,6 @@ pub(in crate::docker) fn rollback(
     }
     cycle::reject_pending(ctx)?;
     if !recovering {
-        record.original.apply_input_policy(ctx);
-        if files::collect(&record.original)?.hash() != record.fingerprint {
-            return Err(Error::blocked("Original deployment inputs changed"));
-        }
-        let engine = Engine::new(None)?;
-        for (reference, image) in &record.images {
-            if engine.image(reference)?.id != *image {
-                return Err(Error::blocked(
-                    "Restore original image tags before rollback",
-                ));
-            }
-        }
         store::atomic_write(&journal, name.as_bytes(), 0o600)?;
     }
     restore(ctx, &mut record)?;

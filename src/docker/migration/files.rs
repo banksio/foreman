@@ -72,6 +72,10 @@ pub(super) fn ensure_dir(path: &Path, mode: u32) -> AppResult<()> {
             .ok_or_else(|| Error::blocked("Missing storage root"))?;
         ensure_dir(parent, mode)?;
         fs::DirBuilder::new().mode(mode).create(path)?;
+        if crate::is_root() {
+            std::os::unix::fs::chown(path, Some(0), Some(0))?;
+        }
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
         fs::File::open(parent)?.sync_all()?;
     }
     input::trusted(path, true)?;

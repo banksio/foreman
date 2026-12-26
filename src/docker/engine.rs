@@ -192,6 +192,7 @@ impl Engine {
         until: DateTime<Utc>,
         project: &str,
     ) -> AppResult<bool> {
+        let until = until.max(since);
         let since = since.to_rfc3339();
         let until = until.to_rfc3339();
         let selector = format!("label={PROJECT}={project}");
@@ -219,7 +220,7 @@ impl Engine {
 
     pub fn image_ids(&self) -> AppResult<BTreeSet<String>> {
         let result = self.run(
-            &["image", "ls", "--all", "--no-trunc", "--quiet"],
+            &["image", "ls", "--no-trunc", "--quiet"],
             45,
             "Cannot list local Docker images",
         )?;
@@ -489,6 +490,14 @@ struct ImageConfig {
     labels: Option<BTreeMap<String, String>>,
 }
 
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ManifestResponse {
@@ -499,38 +508,48 @@ enum ManifestResponse {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Manifest {
+    #[serde(default)]
     descriptor: Option<Descriptor>,
+    #[serde(default)]
     digest: Option<String>,
+    #[serde(default)]
     platform: Option<Platform>,
+    #[serde(default)]
     schema_v2_manifest: Option<ManifestBody>,
-    #[serde(rename = "OCIManifest")]
+    #[serde(default, rename = "OCIManifest")]
     oci_manifest: Option<ManifestBody>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Descriptor {
-    digest: String,
+    #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
     platform: Option<Platform>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Platform {
+    #[serde(default, deserialize_with = "null_as_default")]
     os: String,
+    #[serde(default, deserialize_with = "null_as_default")]
     architecture: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     variant: String,
 }
 
 #[derive(Deserialize)]
 struct ManifestBody {
-    config: ManifestConfig,
+    #[serde(default)]
+    config: Option<ManifestConfig>,
 }
 
 #[derive(Deserialize)]
 struct ManifestConfig {
-    digest: String,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 #[derive(Clone)]
@@ -541,28 +560,42 @@ pub(super) struct RemoteImage {
 
 impl ManifestResponse {
     fn select(self, local: &Image) -> Option<RemoteImage> {
-        let manifests = match self {
-            Self::Index(manifests) => manifests,
-            Self::Single(manifest) => vec![*manifest],
-        };
-        let mut comparable = manifests
-            .into_iter()
-            .filter_map(|manifest| manifest.comparable(local));
-        let selected = comparable.next()?;
-        comparable.next().is_none().then_some(selected)
+        match self {
+            Self::Index(manifests) => {
+                let mut comparable = manifests
+                    .into_iter()
+                    .filter_map(|manifest| manifest.comparable(local, false));
+                let selected = comparable.next()?;
+                comparable.next().is_none().then_some(selected)
+            }
+            Self::Single(manifest) => manifest.comparable(local, true),
+        }
     }
 }
 
 impl Manifest {
-    fn comparable(self, local: &Image) -> Option<RemoteImage> {
+    fn comparable(self, local: &Image, single: bool) -> Option<RemoteImage> {
         let descriptor = self.descriptor.as_ref();
         let platform = descriptor
             .and_then(|value| value.platform.as_ref())
-            .or(self.platform.as_ref())?;
+            .or(self.platform.as_ref());
         let remote = descriptor
-            .map(|value| value.digest.as_str())
+            .and_then(|value| value.digest.as_deref())
             .or(self.digest.as_deref())?;
-        let config = self.oci_manifest.or(self.schema_v2_manifest)?.config.digest;
+        let config = self
+            .oci_manifest
+            .or(self.schema_v2_manifest)?
+            .config?
+            .digest?;
+        if !digest(remote) || !digest(&config) {
+            return None;
+        }
+        let Some(platform) = platform else {
+            return (single && config == local.id).then(|| RemoteImage {
+                manifest: remote.to_owned(),
+                config,
+            });
+        };
         let normalized = |variant: &str| {
             if local.architecture == "arm64" && (variant.is_empty() || variant == "v8") {
                 return "v8".to_owned();
@@ -572,8 +605,6 @@ impl Manifest {
         if platform.os != local.os
             || platform.architecture != local.architecture
             || normalized(&platform.variant) != normalized(&local.variant)
-            || !digest(remote)
-            || !digest(&config)
         {
             return None;
         }
@@ -620,5 +651,45 @@ mod tests {
         ]))
         .unwrap();
         assert!(ambiguous.select(&local).is_none());
+    }
+
+    #[test]
+    fn ignores_oci_attestation_and_null_variant_entries_in_index() {
+        let config = format!("sha256:{}", "b".repeat(64));
+        let manifest = format!("sha256:{}", "e".repeat(64));
+        let local = Image {
+            os: "linux".to_owned(),
+            architecture: "amd64".to_owned(),
+            variant: String::new(),
+            id: config.clone(),
+            created: None,
+            repo_tags: None,
+            repo_digests: None,
+            config: None,
+        };
+        let response: ManifestResponse = serde_json::from_value(serde_json::json!([
+            {
+                "Descriptor": { "digest": manifest, "platform": {"os": "linux", "architecture": "amd64", "variant": null} },
+                "OCIManifest": {"config": {"digest": config}},
+            },
+            {
+                "Descriptor": { "digest": manifest, "platform": {"os": "unknown", "architecture": "unknown", "variant": null} },
+                "OCIManifest": {"config": {"digest": config}},
+            },
+            {
+                "Descriptor": { "digest": manifest, "platform": {} },
+                "OCIManifest": {},
+            }
+        ]))
+        .unwrap();
+        assert_eq!(response.select(&local).unwrap().config, config);
+
+        // Single-platform manifest without Descriptor.platform still matches when config == local.id.
+        let single_current: ManifestResponse = serde_json::from_value(serde_json::json!({
+            "Descriptor": { "digest": manifest },
+            "SchemaV2Manifest": { "config": { "digest": config } },
+        }))
+        .unwrap();
+        assert_eq!(single_current.select(&local).unwrap().config, config);
     }
 }

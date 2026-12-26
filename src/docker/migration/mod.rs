@@ -215,6 +215,16 @@ fn prepare(ctx: &Context, mut choices: Choices, interactive: bool) -> AppResult<
         source.profiles = choices.profiles.clone()
     }
     input::validate_options(&source)?;
+    if !choices.managed && previous.is_some() {
+        return Err(Error::invalid(
+            "For existing in-place enrollments use docker stack policy",
+        ));
+    }
+    if !choices.managed && !choices.hardening.is_empty() {
+        return Err(Error::invalid(
+            "--harden requires managed migration and cannot be combined with --in-place",
+        ));
+    }
     let counts = health::inventory(&live);
     if interactive {
         ui.step(
@@ -247,17 +257,21 @@ fn prepare(ctx: &Context, mut choices: Choices, interactive: bool) -> AppResult<
     if update::load(ctx, &id)?.recovery.is_some() {
         return Err(Error::blocked("Resolve image recovery first"));
     }
-    if !choices.managed
-        && (previous.is_some() || choices.automatic || !choices.hardening.is_empty())
-    {
+    if !choices.managed && !choices.hardening.is_empty() {
+        return Err(Error::invalid(
+            "--harden requires managed migration and cannot be combined with --in-place",
+        ));
+    }
+    if !choices.managed && (previous.is_some() || choices.automatic) {
         return Err(Error::invalid(
             "For existing in-place enrollments use docker stack policy",
         ));
     }
-    source.policy.auto_update = choices.managed;
-    source.apply_input_policy(ctx);
+    source.policy.auto_update = false;
+    source.relax_input_ownership =
+        choices.managed && ctx.config.compose.allow_user_owned_projects.contains(&id);
     source.warn_on_config_drift = false;
-    let policy = eligibility(ctx, &id, Some(&source), &live, false, None);
+    let policy = eligibility(ctx, &id, Some(&source), &live, false, false, None);
     if let Some(reason) = policy.reason {
         return Err(Error::blocked(format!(
             "{reason}. Use --in-place for monitoring only or review the source trust policy"
@@ -275,17 +289,30 @@ fn prepare(ctx: &Context, mut choices: Choices, interactive: bool) -> AppResult<
     } else {
         (files::Bundle::default(), Value::Null)
     };
-    let findings = audit::summary(&source.files, Some(&source.workdir));
+    let findings = audit::summary(
+        &source.files,
+        Some(&source.workdir),
+        source.env_file.as_deref(),
+    );
     let high = choices.managed
         && (source.relax_input_ownership || findings.iter().any(|f| f.risk == "high"));
+    let database_needs_opt_in = live.iter().any(Container::database)
+        && !ctx.config.compose.allow_databases.iter().any(|item| {
+            item == &id
+                || Path::new(item) == source.workdir.as_path()
+                || Path::new(item) == destination.as_path()
+        });
     if interactive {
         ui.step("2/6  Deployment files", files.describe(&destination, &live));
         ui.step("3/6  Security review", &findings);
         if high {
-            choices.accept_risk=ui.choice(
+            choices.accept_risk = ui.choice(
                 "This grants root Docker privileges to the reviewed project. Accept the high-risk findings?",
                 false,
             )?;
+            if !choices.accept_risk {
+                return Err(Error::blocked("Migration cancelled"));
+            }
         }
         if choices.managed {
             for service in counts.keys() {
@@ -310,10 +337,14 @@ fn prepare(ctx: &Context, mut choices: Choices, interactive: bool) -> AppResult<
             ["Checks report problems without restarting services."],
         );
         if choices.managed {
-            choices.automatic = ui.choice(
-                "Apply eligible image updates in future cycles?",
-                choices.automatic,
-            )?
+            if database_needs_opt_in {
+                choices.automatic = false;
+            } else {
+                choices.automatic = ui.choice(
+                    "Apply eligible image updates in future cycles?",
+                    choices.automatic,
+                )?;
+            }
         }
         choices.watch = ui.choice("Monitor expected replicas each cycle?", choices.watch)?;
         if choices.watch {
@@ -332,6 +363,11 @@ fn prepare(ctx: &Context, mut choices: Choices, interactive: bool) -> AppResult<
             "Send stack events to the configured webhook?",
             choices.notify,
         )?;
+    }
+    if choices.automatic && database_needs_opt_in {
+        return Err(Error::blocked(
+            "Likely database stack requires an administrator opt-in. Add it to compose.allow_databases or pass --check-only",
+        ));
     }
     let review = Review {
         source,
@@ -391,7 +427,11 @@ fn describe(ctx: &Context, r: &Review, interactive: bool) -> AppResult<()> {
             };
             lines.push(format!("+ {service} · {edit}"))
         }
-        for finding in audit::summary(&r.source.files, Some(&r.source.workdir)) {
+        for finding in audit::summary(
+            &r.source.files,
+            Some(&r.source.workdir),
+            r.source.env_file.as_deref(),
+        ) {
             lines.push(finding.to_string())
         }
     } else {

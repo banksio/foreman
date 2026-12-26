@@ -249,6 +249,7 @@ fn plan(
     model: &input::Compose,
     containers: &[Container],
     config: &DockerConfig,
+    check_only: bool,
 ) -> AppResult<Vec<ImageChange>> {
     let mut changes = Vec::new();
     let mut old_images = BTreeMap::new();
@@ -275,7 +276,7 @@ fn plan(
         else {
             continue;
         };
-        if reference.contains('@') {
+        if reference.contains('@') || engine::image_id(reference) {
             continue;
         }
         if !engine::image_ref(reference) || repository(reference).is_empty() {
@@ -306,6 +307,9 @@ fn plan(
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 let local = engine.image(old_id)?;
+                if check_only && local.repo_digests.as_ref().is_none_or(Vec::is_empty) {
+                    continue;
+                }
                 let remote = engine.manifest(reference, &local).map_err(|error| {
                     Error::blocked(format!("Service {service}: {}", error.message))
                 })?;
@@ -598,7 +602,7 @@ fn attempt(
     }
     .into_iter()
     .collect::<Vec<_>>();
-    let mut changes = plan(engine, &model, containers, &ctx.config.compose)?;
+    let mut changes = plan(engine, &model, containers, &ctx.config.compose, false)?;
     let candidate = fingerprint(&changes);
     let (outcome, reason) = if changes.is_empty() {
         (
@@ -657,6 +661,7 @@ fn attempt(
             Ok(()) => {
                 state.recovery = None;
                 state.failed_candidate.clear();
+                save(ctx, id, state)?;
                 (
                     "updated",
                     "Verified the new images and sustained replica health",
@@ -697,12 +702,14 @@ fn attempt(
                 match result {
                     Ok(()) => {
                         state.recovery = None;
+                        save(ctx, id, state)?;
                         (
                             "rolled_back",
                             "The update failed and the previous images and replica health were verified",
                         )
                     }
                     Err(error) => {
+                        save(ctx, id, state)?;
                         warnings.push(error.message);
                         (
                             "rollback_failed",
@@ -796,6 +803,7 @@ pub(super) fn maintain(
                     Some(&enrollment),
                     live,
                     state.recovery.is_some(),
+                    false,
                     None,
                 )
                 .code
@@ -815,16 +823,19 @@ pub(super) fn maintain(
             Some(&enrollment),
             &containers,
             state.recovery.is_some(),
+            false,
             discovery_error.as_deref(),
         );
         let mut watch = enrollment.policy.clone();
         super::health::restore(&mut watch, state.last_health.as_ref());
         let monitoring = watch.watch && !matches!(policy.code, "paused" | "excluded" | "disabled");
-        let health = super::health::observe(&watch, &containers, discovery_error.is_some());
+        let mut health = super::health::observe(&watch, &containers, discovery_error.is_some());
         let mut result = if monitoring
             && health.unhealthy()
-            && !matches!(policy.code, "recovery_pending" | "config_drift")
-        {
+            && !matches!(
+                policy.code,
+                "recovery_pending" | "config_drift" | "untrusted_inputs" | "identity_mismatch"
+            ) {
             StackResult::new(
                 &id,
                 "degraded",
@@ -860,6 +871,7 @@ pub(super) fn maintain(
                         &model,
                         &containers,
                         &ctx.config.compose,
+                        true,
                     )?;
                     let mut r = if changes.is_empty() {
                         StackResult::new(&id, "current", "No image changes detected")
@@ -896,6 +908,19 @@ pub(super) fn maintain(
                 }
             }
         };
+        if !ctx.dry_run
+            && monitoring
+            && watch.auto_update
+            && matches!(
+                result.outcome.as_str(),
+                "updated" | "rolled_back" | "rollback_failed" | "failed"
+            )
+        {
+            match project_engine.containers(Some(&id), true, 25) {
+                Ok(after) => health = super::health::observe(&watch, &after, false),
+                Err(_) => health = super::health::observe(&watch, &[], true),
+            }
+        }
         if monitoring {
             result.health = Some(health.clone())
         }
@@ -1044,6 +1069,7 @@ fn cleanup(ctx: &Context, engine: &Engine) -> AppResult<Vec<String>> {
         });
     }
     let mut states = saved_states(ctx)?;
+    let local_images = engine.image_ids()?;
     let now = Utc::now();
     let mut protected = BTreeSet::new();
     for state in states.values() {
@@ -1065,7 +1091,7 @@ fn cleanup(ctx: &Context, engine: &Engine) -> AppResult<Vec<String>> {
             if hold.expires_at > now || protected.contains(&hold.image) {
                 return true;
             }
-            if released.contains(&hold.image) {
+            if released.contains(&hold.image) || !local_images.contains(&hold.image) {
                 return false;
             }
             let Ok(image) = engine.image(&hold.image) else {
@@ -1114,7 +1140,7 @@ fn cleanup(ctx: &Context, engine: &Engine) -> AppResult<Vec<String>> {
         if tags.iter().any(|tag| tag.starts_with("foreman-hold/")) {
             continue;
         }
-        let dangling = tags.is_empty() && image.repo_digests.as_ref().is_none_or(Vec::is_empty);
+        let dangling = tags.is_empty();
         let aged = tags.len() == 1
             && config.prune_tagged_days > 0
             && image.created.is_some_and(|created| created < oldest);
@@ -1137,6 +1163,10 @@ fn cleanup(ctx: &Context, engine: &Engine) -> AppResult<Vec<String>> {
     Ok(vec![format!(
         "Daemon image cleanup removed {removed} images and retained {retained} in-use or unavailable candidates"
     )])
+}
+
+pub(super) fn has_recovery(ctx: &Context, id: &str) -> AppResult<bool> {
+    Ok(load(ctx, id)?.recovery.is_some())
 }
 
 pub(super) fn ensure_no_recovery(ctx: &Context<'_>) -> AppResult<()> {
