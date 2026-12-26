@@ -56,14 +56,20 @@ pub fn run_env(
     run_command(program, args, timeout, env, None)
 }
 
+fn apt_progress_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut command = Vec::with_capacity(args.len() + 2);
+    command.extend(["-o", "APT::Status-Fd=3"]);
+    command.extend_from_slice(args);
+    command
+}
+
 pub fn apt_with_progress(
     args: &[&str],
     timeout: Duration,
     env: &[(&str, &str)],
     label: &str,
 ) -> AppResult<Output> {
-    let mut args = args.to_vec();
-    args.extend(["-o", "APT::Status-Fd=3"]);
+    let args = apt_progress_args(args);
     run_command("apt-get", &args, timeout, env, Some(label))
 }
 
@@ -339,5 +345,34 @@ mod tests {
         );
         assert_eq!(apt_position(b"pmerror:1:12.0:failed"), None);
         assert_eq!(apt_position(b"pmstatus:1:NaN:invalid"), None);
+    }
+
+    #[test]
+    fn prepends_apt_status_fd_before_end_of_options() {
+        let args = apt_progress_args(&[
+            "-y",
+            "purge",
+            "--",
+            "linux-image-6.8.0-49-generic",
+            "linux-headers-6.8.0-49",
+        ]);
+        assert_eq!(
+            args,
+            [
+                "-o",
+                "APT::Status-Fd=3",
+                "-y",
+                "purge",
+                "--",
+                "linux-image-6.8.0-49-generic",
+                "linux-headers-6.8.0-49",
+            ]
+        );
+        let separator = args.iter().position(|arg| *arg == "--").unwrap();
+        let status_fd = args
+            .iter()
+            .position(|arg| *arg == "APT::Status-Fd=3")
+            .unwrap();
+        assert!(status_fd < separator);
     }
 }
