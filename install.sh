@@ -8,8 +8,9 @@
     exit 1
   }
 
-  tag=v0.6.1
+  tag=v0.7.0
   migration=()
+  run_setup=1
   while [[ $# != 0 ]]; do
     case "$1" in
       --version)
@@ -19,15 +20,16 @@
         ;;
       --standalone) ;;
       --migrate-deb) migration=(--migrate-deb) ;;
+      --no-setup) run_setup=0 ;;
       -h|--help)
-        printf 'Install verified, self-updatable Foreman on a Debian-family host.\n\nUsage: bash install.sh [--version vMAJOR.MINOR.PATCH] [--migrate-deb]\n'
+        printf 'Install verified, self-updatable Foreman on a Debian-family host.\n\nUsage: bash install.sh [--version vMAJOR.MINOR.PATCH] [--migrate-deb] [--no-setup]\n'
         exit 0
         ;;
       *) die "Unknown argument: $1" ;;
     esac
     shift
   done
-  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'Expected a stable tag such as v0.6.1.'
+  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'Expected a stable tag such as v0.7.0.'
 
   [[ $(uname -s) == Linux ]] || die 'This installer requires Linux.'
   for cmd in curl dpkg sha256sum mktemp jq openssl; do
@@ -117,8 +119,18 @@ FOREMAN_ROOT_KEY
   fi
   "${elevate[@]}" "$runner" __install-standalone "$temp" "${migration[@]}"
   /usr/local/bin/foreman --version
-  printf '\nCheck the host and preview maintenance\n  foreman status\n  foreman updates status\n  sudo foreman run --dry-run --no-reboot\n'
   if [[ ${#migration[@]} != 0 ]]; then
     printf 'Check saved jobs with foreman schedule list and reactivate them with sudo foreman schedule enable NAME.\n'
+  fi
+  if [[ $run_setup == 1 && -t 1 && -z ${CI:-} ]] && { : </dev/tty; } 2>/dev/null; then
+    printf '\nRun interactive Foreman setup now? [Y/n] ' >/dev/tty
+    reply=''
+    if IFS= read -r reply </dev/tty && [[ -z $reply || $reply =~ ^[Yy]([Ee][Ss])?$ ]]; then
+      "${elevate[@]}" /usr/local/bin/foreman setup </dev/tty
+    else
+      printf '\nConfigure Foreman and preview maintenance\n  sudo foreman setup\n  foreman status\n  sudo foreman run --dry-run --no-reboot\n'
+    fi
+  else
+    printf '\nConfigure Foreman and preview maintenance\n  sudo foreman setup\n  foreman status\n  sudo foreman run --dry-run --no-reboot\n'
   fi
 }
