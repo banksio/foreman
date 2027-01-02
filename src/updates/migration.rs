@@ -360,6 +360,10 @@ pub fn command(ctx: &Context, action: Action) -> AppResult<Report> {
     if build(ctx, p, plan.policy, &plan.calendar)? != plan {
         return Err(Error::blocked("Settings changed. Review a new update plan"));
     }
+    commit_with_provider_lock(ctx, p, plan)
+}
+
+fn commit_with_provider_lock(ctx: &Context, p: &dyn Provider, plan: Plan) -> AppResult<Report> {
     let job = schedule::Job {
         schema_version: 1,
         enabled: true,
@@ -399,4 +403,40 @@ pub fn command(ctx: &Context, action: Action) -> AppResult<Report> {
         Outcome::Completed,
         "Automatic updates scheduled. Inspect foreman updates status or review sudo foreman updates restore",
     ))
+}
+
+pub(crate) fn preview_handover(
+    ctx: &Context,
+    category: Option<&str>,
+    policy: Policy,
+    calendar: &str,
+) -> AppResult<(String, u32, Vec<String>)> {
+    let p = select(&providers(ctx), category)?;
+    let plan = build(ctx, p, policy, calendar)?;
+    let next = schedule::calendar(&plan.calendar)?;
+    Ok((plan.calendar, plan.delay, next))
+}
+
+pub(crate) fn acknowledge_native(ctx: &Context, category: Option<&str>) -> AppResult<Report> {
+    let p = select(&providers(ctx), category)?;
+    let n = p.inspect(ctx)?;
+    store::atomic_write(&ack(ctx), n.acknowledgement()?.as_bytes(), 0o644)?;
+    Ok(Report::new(
+        Outcome::Completed,
+        format!("Acknowledged {} system automatic updates", p.id()),
+    ))
+}
+
+pub(crate) fn apply_handover_locked(
+    ctx: &Context,
+    category: Option<&str>,
+    policy: Policy,
+    calendar: &str,
+) -> AppResult<Report> {
+    systemd::require(ctx)?;
+    systemd::require_legacy_resolution(ctx)?;
+    let p = select(&providers(ctx), category)?;
+    let _native = p.lock()?;
+    let plan = build(ctx, p, policy, calendar)?;
+    commit_with_provider_lock(ctx, p, plan)
 }

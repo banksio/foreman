@@ -5,6 +5,7 @@ use crate::{
 };
 use chrono::{DateTime, Utc};
 pub use migration::{Action, command};
+pub(crate) use migration::{acknowledge_native, apply_handover_locked, preview_handover};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

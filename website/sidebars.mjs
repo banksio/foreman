@@ -1,6 +1,7 @@
 export default {
   guide: [
     'quick-start',
+    'setup',
     'compatibility',
     {
       type: 'category',

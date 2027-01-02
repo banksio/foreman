@@ -28,6 +28,7 @@ use std::{
 pub use apt::{upgrade, verify_apt_plan};
 pub use kernel::kernels;
 pub use luks::available as luks_available;
+pub(crate) use luks::has_keyscript as luks_has_keyscript;
 pub use power::available as power_available;
 pub use storage::available as storage_health_available;
 
@@ -925,6 +926,45 @@ pub(crate) fn valid_unit(unit: &str) -> bool {
         && unit
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.-:@".contains(&b))
+}
+
+pub(crate) fn detect_watchable_services(systemd: bool) -> Vec<String> {
+    if !systemd {
+        return vec!["ssh".into()];
+    }
+    let mut found = Vec::new();
+    for candidate in ["ssh", "tailscaled", "NetworkManager", "systemd-networkd"] {
+        let enabled = enabled_at_boot(candidate)
+            || (!has_unit_suffix(candidate) && enabled_at_boot(&format!("{candidate}.socket")));
+        if enabled {
+            found.push(candidate.to_owned());
+        }
+    }
+    if let Some(output) = command_text(
+        "systemctl",
+        &[
+            "list-units",
+            "--type=service",
+            "--state=active",
+            "--no-legend",
+            "--no-pager",
+            "wg-quick@*.service",
+        ],
+    ) {
+        for line in output.lines() {
+            if let Some(unit) = line.split_whitespace().next()
+                && valid_unit(unit)
+                && enabled_at_boot(unit)
+                && !found.iter().any(|existing| existing == unit)
+            {
+                found.push(unit.to_owned());
+            }
+        }
+    }
+    if found.is_empty() {
+        found.push("ssh".into());
+    }
+    found
 }
 
 pub fn verify(ctx: &Context<'_>, expected: Option<&str>) -> AppResult<Report> {

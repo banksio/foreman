@@ -237,7 +237,32 @@ fn update(ctx: &Context<'_>, enqueue: impl FnOnce(&mut State)) -> AppResult<()> 
     store::write_json(&path, &state)
 }
 
-fn send(event: &Event, credential: &Path) -> AppResult<()> {
+pub(crate) fn validate_https_url(url: &str) -> Result<(), String> {
+    if url.is_empty() {
+        return Err("Enter an HTTPS endpoint URL".into());
+    }
+    if url.len() > 4096 {
+        return Err("Endpoint URL exceeds 4096 bytes".into());
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return Err("Endpoint URL must start with https://".into());
+    };
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err("Endpoint URL must include a hostname after https://".into());
+    }
+    if url
+        .bytes()
+        .any(|byte| !byte.is_ascii_graphic() || matches!(byte, b'"' | b'\\'))
+    {
+        return Err(
+            "Endpoint URL must contain only printable ASCII without spaces, quotes, or backslashes"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn deliver_https(credential: &Path, json_body: Option<&str>) -> AppResult<()> {
     store::trusted_file(credential)?;
     let metadata = std::fs::metadata(credential)?;
     if metadata.mode() & 0o077 != 0 || metadata.size() > 4096 {
@@ -247,15 +272,14 @@ fn send(event: &Event, credential: &Path) -> AppResult<()> {
     }
     let raw = std::fs::read_to_string(credential)?;
     let url = raw.trim();
-    if !url.starts_with("https://")
-        || url
-            .bytes()
-            .any(|byte| !byte.is_ascii_graphic() || matches!(byte, b'"' | b'\\'))
-    {
+    if validate_https_url(url).is_err() {
         return Err(Error::invalid("Notification endpoint must be an HTTPS URL"));
     }
 
-    let mut config = tempfile::NamedTempFile::new_in("/run/foreman")?;
+    let run_dir = Path::new("/run/foreman");
+    store::check_protected_parent(run_dir)?;
+    std::fs::create_dir_all(run_dir)?;
+    let mut config = tempfile::NamedTempFile::new_in(run_dir)?;
     writeln!(config, "url = \"{url}\"")?;
     let config_path = config
         .path()
@@ -276,19 +300,12 @@ fn send(event: &Event, credential: &Path) -> AppResult<()> {
         "--write-out",
         "%{http_code}",
     ];
-    let data = serde_json::to_string(&serde_json::json!({
-        "schema_version": 1,
-        "kind": event.kind, "stack_id":event.stack_id,
-        "outcome": event.outcome,
-        "schedule": event.schedule,
-        "at": event.at,
-    }))?;
-    if event.kind != Kind::Heartbeat {
+    if let Some(data) = json_body {
         args.extend([
             "--header",
             "Content-Type: application/json",
             "--data-binary",
-            &data,
+            data,
         ]);
     }
     let response = process::run("curl", &args, Duration::from_secs(10))?;
@@ -297,6 +314,37 @@ fn send(event: &Event, credential: &Path) -> AppResult<()> {
         return Err(Error::failed("Notification delivery failed"));
     }
     Ok(())
+}
+
+fn send(event: &Event, credential: &Path) -> AppResult<()> {
+    let data = if event.kind == Kind::Heartbeat {
+        None
+    } else {
+        Some(serde_json::to_string(&serde_json::json!({
+            "schema_version": 1,
+            "kind": event.kind, "stack_id":event.stack_id,
+            "outcome": event.outcome,
+            "schedule": event.schedule,
+            "at": event.at,
+        }))?)
+    };
+    deliver_https(credential, data.as_deref())
+}
+
+pub(crate) fn test_webhook(credential: &Path) -> AppResult<()> {
+    let data = serde_json::to_string(&serde_json::json!({
+        "schema_version": 1,
+        "kind": "test",
+        "stack_id": serde_json::Value::Null,
+        "outcome": "completed",
+        "schedule": serde_json::Value::Null,
+        "at": Utc::now(),
+    }))?;
+    deliver_https(credential, Some(&data))
+}
+
+pub(crate) fn test_heartbeat(credential: &Path) -> AppResult<()> {
+    deliver_https(credential, None)
 }
 
 pub(crate) fn stack(ctx: &Context, id: &str, kind: Kind) -> AppResult<()> {

@@ -9,6 +9,7 @@ Run `foreman --help` for the global options and a command with `--help` for its 
 
 | Command | Purpose |
 | --- | --- |
+| `sudo foreman setup [SECTION] [--dry-run]` | Run [interactive setup](./setup.md) across all onboarding areas or one section (`host`, `schedule`, `updates`, `docker`, `notifications`). |
 | `foreman run` | Start or continue a maintenance cycle. |
 | `foreman run preflight` | Check maintenance prerequisites. |
 | `foreman run upgrade` | Check prerequisites and upgrade host packages. |
