@@ -2,7 +2,7 @@
 
 # Foreman
 
-Foreman runs local maintenance on Debian-family hosts. Preview package changes, schedule maintenance with systemd, coordinate required reboots, and enroll Docker Compose projects for image updates.
+Foreman runs local maintenance on Debian-family hosts. Preview package changes, schedule maintenance with systemd, coordinate required reboots, and enroll Docker Compose projects or Podman Quadlets for image updates.
 Run `foreman updates status` to review [automatic updates](website/docs/updates.md) and choose whether to keep system scheduling or transfer it to Foreman.
 
 
@@ -12,7 +12,7 @@ On a supported 64-bit Debian-family host with Bash and administrative access:
 
 ```bash
 sudo apt-get install -y ca-certificates curl openssl jq netcat-openbsd
-curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.6.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.8.0/install.sh | bash
 foreman --version
 foreman status
 sudo foreman run --dry-run --no-reboot
@@ -24,7 +24,7 @@ For an existing Debian package, see [switch to standalone](https://banksio.githu
 
 ## Inspect maintenance
 
-Use `foreman status --verbose` to review saved phase results and provider availability. For Compose, start with `foreman docker stacks`, then use the **STACK ID** in `foreman docker stack show ID`. Preview managed adoption with `sudo foreman docker stack migrate ID --dry-run`. New in-place enrollments check images and service health by default. See the [migration guide](website/docs/migration.md) for permissions, cutover and recovery. Use `--no-truncate` to see complete paths and `--json` on supported commands for scripts.
+Use `foreman status --verbose` to review saved phase results and provider availability. For Compose, start with `foreman docker stacks`, then use the **STACK ID** in `foreman docker stack show ID`. For Podman Quadlets, start with `foreman podman units`, then use the **UNIT ID** (`root/<name>` or `<user>/<name>`) in `foreman podman unit show ID`. Preview managed Docker adoption with `sudo foreman docker stack migrate ID --dry-run`. New in-place enrollments check images and service health by default. See the [migration guide](website/docs/migration.md) and [Podman Quadlets guide](website/docs/podman.md) for permissions, cutover and recovery. Use `--no-truncate` to see complete paths and `--json` on supported commands for scripts.
 
 ## Documentation
 
@@ -33,6 +33,7 @@ Use `foreman status --verbose` to review saved phase results and provider availa
 - [Maintenance and reboots](https://banksio.github.io/foreman/maintenance/)
 - [Schedules](https://banksio.github.io/foreman/schedules/)
 - [Docker Compose](https://banksio.github.io/foreman/docker/)
+- [Podman Quadlets](https://banksio.github.io/foreman/podman/)
 - [Configuration](https://banksio.github.io/foreman/configuration/)
 - [CLI reference](https://banksio.github.io/foreman/cli/)
 

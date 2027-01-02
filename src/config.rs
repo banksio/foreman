@@ -1,4 +1,6 @@
-use crate::{AppResult, Error, Paths, docker::DockerConfig, model::RebootMode, store};
+use crate::{
+    AppResult, Error, Paths, docker::DockerConfig, model::RebootMode, podman::PodmanConfig, store,
+};
 use chrono::NaiveTime;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,6 +18,7 @@ pub struct Config {
     pub luks: LuksConfig,
     pub power: PowerConfig,
     pub compose: DockerConfig,
+    pub podman: PodmanConfig,
     pub disk: DiskConfig,
     pub maintenance: MaintenanceConfig,
     pub notifications: NotificationsConfig,
@@ -363,6 +366,7 @@ impl Config {
             return Err(Error::invalid(format!("Unknown bundled module {id}")));
         }
         self.compose.validate()?;
+        self.podman.validate()?;
         Ok(())
     }
 
@@ -516,5 +520,36 @@ bob = ["homeassistant.service"]
         let mut cfg = Config::default();
         cfg.notifications.stale_reboot_days = u32::MAX;
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn parses_and_validates_podman_configuration() {
+        let cfg: Config = toml::from_str(
+            r#"
+[podman]
+enabled = true
+mode = "auto-update"
+users = ["chromebook"]
+exclude = ["chromebook/local-dev"]
+health_timeout = 120
+settle = 10
+prune_dangling = false
+"#,
+        )
+        .unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.podman.mode, crate::podman::PodmanMode::AutoUpdate);
+        assert_eq!(cfg.podman.users, ["chromebook"]);
+        assert_eq!(cfg.podman.exclude, ["chromebook/local-dev"]);
+        assert!(!cfg.podman.prune_dangling);
+
+        let bad: Config = toml::from_str(
+            r#"
+[podman]
+users = ["root"]
+"#,
+        )
+        .unwrap();
+        assert!(bad.validate().is_err());
     }
 }

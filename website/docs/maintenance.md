@@ -38,10 +38,12 @@ sudo foreman run upgrade
 sudo foreman run reboot
 sudo foreman run kernels
 sudo foreman run workloads
+sudo foreman run compose
+sudo foreman run podman
 foreman run disk
 ```
 
-The standalone upgrade still runs preflight. Individual steps have the same safety checks and dry-run behavior as their full-cycle equivalents. The disk report includes filesystem byte and inode usage and can measure configured directory consumers.
+The standalone upgrade still runs preflight. `foreman run workloads` runs every active workload provider (`docker`, `podman`, or both in sequence). Individual steps have the same safety checks and dry-run behavior as their full-cycle equivalents. The disk report includes filesystem byte and inode usage and can measure configured directory consumers.
 
 ## Reboots and continuation
 

@@ -29,6 +29,8 @@ fn help_respects_streams_and_width() {
         &["updates", "migrate", "--help"],
         &["docker", "stacks", "--help"],
         &["docker", "stack", "enroll", "--help"],
+        &["podman", "units", "--help"],
+        &["podman", "unit", "enroll", "--help"],
     ] {
         let plain = cli().args(args).output().unwrap();
         assert!(plain.status.success());
@@ -71,6 +73,9 @@ fn migration_and_filter_flags_are_unambiguous() {
         "docker stack migrate app --harden app=drop-all --apply /root/p",
         "docker stack policy app --auto-update --check-only",
         "docker stack enroll compose.yaml --auto-update --check-only",
+        "podman units --enrolled --attention",
+        "podman unit enroll root/caddy --auto-update --check-only",
+        "podman unit policy root/caddy --auto-update --check-only",
     ] {
         let out = cli().args(args.split_whitespace()).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args}");
@@ -120,8 +125,16 @@ fn updates_status_and_exclusive_flags() {
         &["updates", "migrate", "--json"],
         &["run", "updates", "--reboot-now", "--dry-run"],
         &["run", "upgrade", "--category", "packages", "--dry-run"],
+        &["run", "upgrade", "--unit", "root/caddy", "--dry-run"],
     ] {
         let result = cli().args(args).output().unwrap();
         assert_eq!(result.status.code(), Some(2), "{args:?}");
     }
+
+    let podman_units = cli().args(["podman", "units", "--json"]).output().unwrap();
+    assert!(podman_units.status.success());
+    let podman_json: serde_json::Value = serde_json::from_slice(&podman_units.stdout).unwrap();
+    assert_eq!(podman_json["schema_version"], 1);
+    assert_eq!(podman_json["mode"], "managed");
+    assert!(podman_json["units"].is_array());
 }

@@ -8,7 +8,7 @@
     exit 1
   }
 
-  tag=v0.6.1
+  tag=v0.8.0
   migration=()
   while [[ $# != 0 ]]; do
     case "$1" in
@@ -27,7 +27,7 @@
     esac
     shift
   done
-  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'Expected a stable tag such as v0.6.1.'
+  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'Expected a stable tag such as v0.8.0.'
 
   [[ $(uname -s) == Linux ]] || die 'This installer requires Linux.'
   for cmd in curl dpkg sha256sum mktemp jq openssl; do

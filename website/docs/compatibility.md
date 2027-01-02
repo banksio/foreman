@@ -15,7 +15,7 @@ description: Supported package architectures and bundled host profiles.
 | Other Linux distributions | Source build | — | `linux` | Linux observations and disk reporting. APT-based host maintenance requires a Debian-family profile. |
 | 32-bit Linux, macOS, and Windows | — | — | — | Outside the published package targets. |
 
-The package is built against Debian 12's glibc baseline. Schedules and managed reboot continuation require a running systemd system manager. Docker maintenance requires the local Docker Engine and the Docker Compose plugin.
+The package is built against Debian 12's glibc baseline. Schedules, managed reboot continuation, and Podman Quadlet maintenance require a running systemd system manager. Docker maintenance requires the local Docker Engine and the Docker Compose plugin; Podman maintenance requires `podman` and systemd Quadlets.
 
 ## Bundled profiles and host modules
 
@@ -28,4 +28,4 @@ The package is built against Debian 12's glibc baseline. Schedules and managed r
 - **`linux`** provides portable Linux host and filesystem observations for a source build. Provider availability depends on the host.
 - **`unsupported`** is reported on a non-Linux source build.
 
-Docker is an optional module across Linux profiles. Inspect selection with `foreman modules list`, and inspect the active host profile with `foreman status`.
+Docker and Podman are optional workload modules across Linux profiles (both can run in sequence during `foreman run workloads`). Inspect selection with `foreman modules list`, and inspect the active host profile with `foreman status`.

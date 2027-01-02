@@ -1,4 +1,6 @@
-use crate::{AppResult, Context, Error, Outcome, Report, Step, docker, host, process, store};
+use crate::{
+    AppResult, Context, Error, Outcome, Report, Step, docker, host, podman, process, store,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -78,6 +80,13 @@ const MODULES: &[Module] = &[
         resource: Some("local-docker-workloads"),
     },
     Module {
+        id: "podman",
+        phases: &[Step::Workloads, Step::Podman, Step::Disk],
+        requires: &["linux", "systemd"],
+        command_group: Some("podman"),
+        resource: Some("local-podman-workloads"),
+    },
+    Module {
         id: "webhook",
         phases: &[],
         requires: &["linux"],
@@ -154,6 +163,10 @@ fn available(ctx: &Context<'_>, id: &str) -> bool {
             static DOCKER: OnceLock<bool> = OnceLock::new();
             ctx.config.compose.enabled && *DOCKER.get_or_init(docker::available)
         }
+        "podman" => {
+            static PODMAN: OnceLock<bool> = OnceLock::new();
+            ctx.config.podman.enabled && *PODMAN.get_or_init(podman::available)
+        }
         "webhook" => {
             ctx.config.notifications.webhook_url_file.is_some() && process::available("curl")
         }
@@ -171,6 +184,13 @@ pub fn active(ctx: &Context<'_>, id: &str) -> bool {
             .iter()
             .find(|module| module.id == id)
             .is_some_and(|module| module.requires.iter().all(|required| active(ctx, required)))
+}
+
+pub fn active_workloads(ctx: &Context<'_>) -> Vec<&'static str> {
+    ["docker", "podman"]
+        .into_iter()
+        .filter(|id| active(ctx, id))
+        .collect()
 }
 
 pub fn change(ctx: &Context<'_>, id: &str, enabled: bool) -> AppResult<Report> {
@@ -267,10 +287,12 @@ trait Provider {
     fn perform(&self, ctx: &Context<'_>, request: &Request) -> AppResult<Report>;
 }
 
+#[derive(Clone, Copy)]
 enum Builtin {
     Debian,
     Linux,
     Docker,
+    Podman,
 }
 
 impl Provider for Builtin {
@@ -279,16 +301,22 @@ impl Provider for Builtin {
             Self::Debian => "debian",
             Self::Linux => "linux",
             Self::Docker => "docker",
+            Self::Podman => "podman",
         }
     }
 
     fn perform(&self, ctx: &Context<'_>, request: &Request) -> AppResult<Report> {
-        match request.phase {
-            Step::Preflight => host::preflight(ctx),
-            Step::Upgrade => host::upgrade(ctx),
-            Step::Kernels => host::kernels(ctx),
-            Step::Workloads | Step::Compose => docker::maintain(ctx, request.stack.as_deref()),
-            Step::Disk => host::disk(ctx),
+        match (self, request.phase) {
+            (Self::Debian, Step::Preflight) => host::preflight(ctx),
+            (Self::Debian, Step::Upgrade) => host::upgrade(ctx),
+            (Self::Debian, Step::Kernels) => host::kernels(ctx),
+            (Self::Docker, Step::Workloads | Step::Compose) => {
+                docker::maintain(ctx, request.stack.as_deref())
+            }
+            (Self::Podman, Step::Workloads | Step::Podman) => {
+                podman::maintain(ctx, request.stack.as_deref())
+            }
+            (Self::Linux, Step::Disk) => host::disk(ctx),
             _ => Err(Error::invalid("The phase is coordinated by the core")),
         }
     }
@@ -297,13 +325,34 @@ impl Provider for Builtin {
 fn provider(step: Step) -> Option<Builtin> {
     match step {
         Step::Preflight | Step::Upgrade | Step::Kernels => Some(Builtin::Debian),
-        Step::Compose | Step::Workloads => Some(Builtin::Docker),
+        Step::Compose => Some(Builtin::Docker),
+        Step::Podman => Some(Builtin::Podman),
         Step::Disk => Some(Builtin::Linux),
         _ => None,
     }
 }
 
+fn workload_providers(ctx: &Context<'_>) -> Vec<Builtin> {
+    let mut providers = Vec::new();
+    if active(ctx, "docker") {
+        providers.push(Builtin::Docker);
+    }
+    if active(ctx, "podman") {
+        providers.push(Builtin::Podman);
+    }
+    providers
+}
+
 pub fn check_step(ctx: &Context<'_>, step: Step) -> AppResult<()> {
+    if step == Step::Workloads {
+        return if !active_workloads(ctx).is_empty() {
+            Ok(())
+        } else {
+            Err(Error::blocked(
+                "workloads requires an active workload provider (docker or podman)",
+            ))
+        };
+    }
     let required = match step {
         Step::Updates => return crate::updates::available(ctx),
         Step::Cycle => "debian",
@@ -322,9 +371,86 @@ pub fn check_step(ctx: &Context<'_>, step: Step) -> AppResult<()> {
     }
 }
 
+fn execute_provider(ctx: &Context<'_>, provider: Builtin, request: &Request) -> Report {
+    crate::emit_provider_event(
+        ctx,
+        Event::PhaseStarted {
+            module: provider.module(),
+            phase: request.phase,
+        },
+    );
+    let report = Report::from_result(provider.perform(ctx, request));
+    crate::emit_provider_event(
+        ctx,
+        Event::PhaseFinished {
+            module: provider.module(),
+            phase: request.phase,
+            report: report.clone(),
+        },
+    );
+    report
+}
+
+fn combine_workload_reports(entries: Vec<(&'static str, Report)>) -> Report {
+    if entries.len() == 1 {
+        return entries.into_iter().next().unwrap().1;
+    }
+    let mut outcome = Outcome::Skipped;
+    let mut summaries = Vec::new();
+    let mut warnings = Vec::new();
+    let mut providers_detail = serde_json::Map::new();
+    let mut combined_stacks = Vec::new();
+    let mut combined_quadlets = Vec::new();
+    let mut combined_cleanup = Vec::new();
+
+    for (name, report) in entries {
+        outcome = merge_outcome(outcome, report.outcome);
+        summaries.push(format!("{name}: {}", report.summary));
+        warnings.extend(report.warnings);
+        if let Some(stacks) = report.details["stacks"].as_array() {
+            combined_stacks.extend(stacks.iter().cloned());
+        }
+        if let Some(quadlets) = report.details["quadlets"].as_array() {
+            combined_quadlets.extend(quadlets.iter().cloned());
+        }
+        if let Some(cleanup) = report.details["cleanup"].as_array() {
+            combined_cleanup.extend(cleanup.iter().cloned());
+        }
+        providers_detail.insert(name.to_owned(), report.details);
+    }
+
+    let mut report = Report::new(outcome, summaries.join("; ")).detail(serde_json::json!({
+        "providers": providers_detail,
+        "stacks": combined_stacks,
+        "quadlets": combined_quadlets,
+        "cleanup": combined_cleanup,
+    }));
+    report.warnings = warnings;
+    report
+}
+
+fn merge_outcome(left: Outcome, right: Outcome) -> Outcome {
+    fn rank(outcome: Outcome) -> u8 {
+        match outcome {
+            Outcome::Failed => 7,
+            Outcome::Invalid => 6,
+            Outcome::Blocked => 5,
+            Outcome::Busy => 4,
+            Outcome::Waiting => 3,
+            Outcome::Completed => 2,
+            Outcome::Unchanged => 1,
+            Outcome::Skipped => 0,
+        }
+    }
+    if rank(right) > rank(left) {
+        right
+    } else {
+        left
+    }
+}
+
 pub fn run(ctx: &Context<'_>, phase: Step, stack: Option<&str>) -> AppResult<Report> {
     check_step(ctx, phase)?;
-    let provider = provider(phase).ok_or_else(|| Error::invalid("Unsupported provider phase"))?;
     let request = Request {
         phase,
         mode: if ctx.dry_run {
@@ -334,21 +460,38 @@ pub fn run(ctx: &Context<'_>, phase: Step, stack: Option<&str>) -> AppResult<Rep
         },
         stack: stack.map(str::to_owned),
     };
-    crate::emit_provider_event(
-        ctx,
-        Event::PhaseStarted {
-            module: provider.module(),
-            phase,
-        },
-    );
-    let report = Report::from_result(provider.perform(ctx, &request));
-    crate::emit_provider_event(
-        ctx,
-        Event::PhaseFinished {
-            module: provider.module(),
-            phase,
-            report: report.clone(),
-        },
-    );
-    Ok(report)
+    if phase == Step::Workloads {
+        let active = workload_providers(ctx);
+        let mut results = Vec::with_capacity(active.len());
+        for provider in active {
+            let report = execute_provider(ctx, provider, &request);
+            results.push((provider.module(), report));
+        }
+        return Ok(combine_workload_reports(results));
+    }
+    let provider = provider(phase).ok_or_else(|| Error::invalid("Unsupported provider phase"))?;
+    Ok(execute_provider(ctx, provider, &request))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_workload_fan_out_combines_outcomes_warnings_and_details() {
+        let docker = Report::new(Outcome::Unchanged, "Docker current")
+            .detail(serde_json::json!({"stacks": [{"id": "web", "outcome": "current"}]}));
+        let mut podman = Report::new(Outcome::Failed, "Podman rolled back").detail(
+            serde_json::json!({"quadlets": [{"id": "user/caddy", "outcome": "rolled_back"}]}),
+        );
+        podman.warnings.push("Rollback triggered".into());
+
+        let combined = combine_workload_reports(vec![("docker", docker), ("podman", podman)]);
+        assert_eq!(combined.outcome, Outcome::Failed);
+        assert!(combined.summary.contains("docker: Docker current"));
+        assert!(combined.summary.contains("podman: Podman rolled back"));
+        assert_eq!(combined.warnings, ["Rollback triggered"]);
+        assert_eq!(combined.details["stacks"].as_array().unwrap().len(), 1);
+        assert_eq!(combined.details["quadlets"].as_array().unwrap().len(), 1);
+    }
 }
