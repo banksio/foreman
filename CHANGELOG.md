@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0
+## 0.8.0
 
 - Generalize `Step::Workloads` so `foreman run workloads` and full maintenance cycles run every active workload provider (`docker`, `podman`, or both in sequence) and combine outcomes, warnings, and details.
 - Add the bundled `podman` module (`requires: ["linux", "systemd"]`) for rootful (`/etc/containers/systemd/`) and rootless (`~<user>/.config/containers/systemd/`) Podman Quadlets, executing rootless `podman` and `systemctl --user` strictly as the owning non-root user.
