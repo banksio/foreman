@@ -851,6 +851,30 @@ pub fn command(ctx: &Context, action: DockerAction) -> AppResult<Report> {
     }
 }
 
+pub(crate) fn enroll_discovered_check_only(
+    ctx: &Context,
+    project: &str,
+    workdir: &Path,
+    files: &[PathBuf],
+) -> AppResult<Report> {
+    let Some((first, rest)) = files.split_first() else {
+        return Err(Error::invalid(format!(
+            "Discovered stack {project} has no Compose file paths"
+        )));
+    };
+    enroll(
+        ctx,
+        first.clone(),
+        rest.to_vec(),
+        Some(project.to_owned()),
+        Some(workdir.to_path_buf()),
+        None,
+        vec![],
+        false,
+        true,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn enroll(
     ctx: &Context,

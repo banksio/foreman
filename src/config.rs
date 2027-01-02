@@ -262,7 +262,7 @@ impl Config {
         Ok(config)
     }
 
-    fn validate(&self) -> AppResult<()> {
+    pub(crate) fn validate(&self) -> AppResult<()> {
         self.reboot.bounds()?;
         if self.reboot.pending_days == 0
             || self.reboot.pending_days > 365
@@ -368,6 +368,31 @@ impl Config {
 
     pub fn fingerprint(&self) -> AppResult<String> {
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+    }
+
+    pub(crate) fn drop_in_overrides(paths: &Paths) -> AppResult<BTreeMap<String, Vec<PathBuf>>> {
+        let mut overrides: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+        let dir = paths.config_dir.join("conf.d");
+        let files = match std::fs::read_dir(&dir) {
+            Ok(files) => files,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(overrides),
+            Err(error) => return Err(error.into()),
+        };
+        let mut sorted = files
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<Result<Vec<_>, _>>()?;
+        sorted.sort();
+        for path in sorted
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        {
+            if let Some(Value::Table(table)) = read_table(&path)? {
+                for key in table.keys() {
+                    overrides.entry(key.clone()).or_default().push(path.clone());
+                }
+            }
+        }
+        Ok(overrides)
     }
 }
 

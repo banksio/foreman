@@ -164,6 +164,19 @@ pub fn clear_window(ctx: &Context<'_>) -> AppResult<()> {
     Ok(())
 }
 
+pub const NOTIFY_TIMER: &str = "foreman-notify.timer";
+
+pub fn notify_timer_enabled(ctx: &Context<'_>) -> bool {
+    ctx.host.systemd
+        && systemctl(&["is-enabled", "--quiet", "--", NOTIFY_TIMER])
+            .is_ok_and(|output| output.success)
+}
+
+pub fn enable_notify_timer(ctx: &Context<'_>) -> AppResult<()> {
+    require(ctx)?;
+    checked(&["enable", "--now", NOTIFY_TIMER])
+}
+
 const INHIBIT_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin";
 
 fn inhibit_args() -> &'static [&'static str] {

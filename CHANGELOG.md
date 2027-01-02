@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+- Add the interactive OOBE setup wizard (`sudo foreman setup` and `foreman setup --dry-run`) with a zero-dependency Clack-style inline timeline renderer (`src/ui/wizard.rs`) supporting arrow-key selection, multi-select checkboxes, live inline validation, masked secret inputs, narrow SSH wrapping, monochrome `NO_COLOR`, and pure-ASCII `TERM=dumb` fallback.
+- Support modular *Set up now or Skip for now* onboarding and idempotent section re-entry via `foreman setup host`, `foreman setup schedule`, `foreman setup updates`, `foreman setup docker`, and `foreman setup notifications`.
+- Auto-detect enabled critical system services (`ssh`, `wg-quick@*`, `tailscaled`, `NetworkManager`, `systemd-networkd`), conditional Ubuntu `needrestart`, LUKS `keyscript=`, and laptop battery safeguards, window-aligned systemd maintenance schedules, native `unattended-upgrades` handover or acknowledgement, and non-disruptive check-only Docker Compose project enrollment.
+- Preserve existing `config.toml` comments and formatting with `toml_edit`, warn on `/etc/foreman/conf.d/*.toml` overrides, store webhook and heartbeat URLs in `0600` files inside `/etc/foreman/secrets` (`0700`), enable `foreman-notify.timer`, and offer an opt-in HTTPS test ping.
+- Offer an interactive `/dev/tty` handoff to `sudo foreman setup` at the end of `install.sh` when a terminal is attached, with `--no-setup` for non-interactive automation.
+
 ## 0.6.1
 
 - Fix CLI and terminal UX issues: pass `--verbose` through to top-level `Error` rendering, ignore zero-width PTY queries, prevent underflow on very narrow tables, retry guided prompt polling on `SIGWINCH`, clear trailing APT progress characters, show schedule detail examples, display `updates` blockers and restore commands even without a detected engine, and distinguish `migration_pending` from image `recovery_pending`.

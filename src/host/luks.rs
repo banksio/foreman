@@ -78,6 +78,12 @@ pub fn available() -> bool {
     !active_entries(Path::new(CRYPTTAB)).is_empty()
 }
 
+pub(crate) fn has_keyscript() -> bool {
+    active_entries(Path::new(CRYPTTAB))
+        .iter()
+        .any(|entry| entry.has_option("keyscript"))
+}
+
 pub fn is_protected(package: &str) -> bool {
     matches!(package, "cryptsetup" | "cryptsetup-initramfs" | "lvm2")
 }

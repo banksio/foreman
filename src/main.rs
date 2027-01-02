@@ -7,6 +7,7 @@ mod notify;
 mod process;
 mod providers;
 mod schedule;
+mod setup;
 mod store;
 mod systemd;
 mod ui;
@@ -40,7 +41,7 @@ const STYLES: Styles = Styles::styled()
 
 /// Local maintenance for Debian-family hosts.
 #[derive(Debug, Parser)]
-#[command(version, arg_required_else_help = true, styles = STYLES, after_help="Inspect\n  foreman status\n  foreman updates status\n  foreman docker stacks\n  foreman modules list\n\nMaintain\n  sudo foreman run --dry-run --no-reboot\n  foreman schedule list\n\nUse sudo for changes. Add --help to any command for details.")]
+#[command(version, arg_required_else_help = true, styles = STYLES, after_help="Setup\n  sudo foreman setup\n\nInspect\n  foreman status\n  foreman updates status\n  foreman docker stacks\n  foreman modules list\n\nMaintain\n  sudo foreman run --dry-run --no-reboot\n  foreman schedule list\n\nUse sudo for changes. Add --help to any command for details.")]
 struct Cli {
     #[arg(
         long,
@@ -102,6 +103,11 @@ impl Colors {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Guided interactive onboarding and section setup.
+    #[command(
+        after_help = "Examples\n  sudo foreman setup\n  sudo foreman setup docker\n  foreman setup --dry-run"
+    )]
+    Setup(setup::Options),
     /// Run a maintenance cycle or one phase.
     #[command(
         after_help = "Preview with sudo foreman run --dry-run --no-reboot\nTarget a stack with sudo foreman run compose --stack ID --dry-run"
@@ -410,7 +416,11 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
     };
     let config = Config::load(&paths)?;
     let host = host::Host::detect();
-    let is_preview = matches!(&cli.command, Command::Run(Run { dry_run: true, .. }));
+    let is_preview = matches!(
+        &cli.command,
+        Command::Run(Run { dry_run: true, .. })
+            | Command::Setup(setup::Options { dry_run: true, .. })
+    );
     let ctx = Context {
         config: &config,
         paths: &paths,
@@ -433,6 +443,7 @@ fn execute(cli: Cli) -> AppResult<Outcome> {
 
     let mut view = View::new(ctx.out);
     let report = match cli.command {
+        Command::Setup(options) => return setup::run(&ctx, options),
         Command::Status => {
             let status = status(&ctx)?;
             if cli.json {

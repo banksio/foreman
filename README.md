@@ -12,13 +12,13 @@ On a supported 64-bit Debian-family host with Bash and administrative access:
 
 ```bash
 sudo apt-get install -y ca-certificates curl openssl jq netcat-openbsd
-curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.6.1/install.sh | bash
-foreman --version
+curl -fsSL https://raw.githubusercontent.com/banksio/foreman/v0.7.0/install.sh | bash
+sudo foreman setup
 foreman status
 sudo foreman run --dry-run --no-reboot
 ```
 
-The installer verifies the signed release and installs standalone Foreman. Use `sudo foreman self update` for later upgrades. Recurring maintenance is opt-in.
+The installer verifies the signed release, installs standalone Foreman, and offers to launch `sudo foreman setup` in interactive terminals (add `bash -s -- --no-setup` in automated scripts). Re-run `sudo foreman setup` or `sudo foreman setup <section>` (`host`, `schedule`, `updates`, `docker`, `notifications`) anytime. Use `sudo foreman self update` for later upgrades.
 
 For an existing Debian package, see [switch to standalone](https://banksio.github.io/foreman/recovery/#switch-from-the-debian-package-to-standalone).
 
@@ -29,6 +29,7 @@ Use `foreman status --verbose` to review saved phase results and provider availa
 ## Documentation
 
 - [Quick start](https://banksio.github.io/foreman/quick-start/)
+- [Interactive setup](https://banksio.github.io/foreman/setup/)
 - [Compatibility and host profiles](https://banksio.github.io/foreman/compatibility/)
 - [Maintenance and reboots](https://banksio.github.io/foreman/maintenance/)
 - [Schedules](https://banksio.github.io/foreman/schedules/)
